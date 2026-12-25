@@ -178,9 +178,35 @@ class PrefsManager(context: Context) {
         get() = sp.getInt(KEY_TAP_ZONE_MODE, 0).coerceIn(0, 2)
         set(v) = sp.edit().putInt(KEY_TAP_ZONE_MODE, v.coerceIn(0, 2)).apply()
 
+    /** Continue Reading style: 0 = Floating pill above Add button (default), 1 = Top Card, 2 = Hidden. */
+    var continueReadingStyle: Int
+        get() {
+            if (sp.contains(KEY_CONTINUE_STYLE)) {
+                return sp.getInt(KEY_CONTINUE_STYLE, 0).coerceIn(0, 2)
+            }
+            return if (sp.getBoolean(KEY_SHOW_HERO_CARD, true)) 0 else 2
+        }
+        set(v) {
+            val clamped = v.coerceIn(0, 2)
+            sp.edit()
+                .putInt(KEY_CONTINUE_STYLE, clamped)
+                .putBoolean(KEY_SHOW_HERO_CARD, clamped != 2)
+                .apply()
+        }
+
     var showContinueReadingCard: Boolean
-        get() = sp.getBoolean(KEY_SHOW_HERO_CARD, true)
-        set(v) = sp.edit().putBoolean(KEY_SHOW_HERO_CARD, v).apply()
+        get() = continueReadingStyle == 1
+        set(v) { continueReadingStyle = if (v) 1 else 2 }
+
+    /** Use embedded .ttf/.otf fonts inside EPUB files automatically when available. */
+    var useBookEmbeddedFonts: Boolean
+        get() = sp.getBoolean(KEY_USE_BOOK_FONTS, true)
+        set(v) = sp.edit().putBoolean(KEY_USE_BOOK_FONTS, v).apply()
+
+    /** Notify at the start of a book when CSS/EPUB references fonts missing from the file/device. */
+    var notifyMissingFonts: Boolean
+        get() = sp.getBoolean(KEY_NOTIFY_MISSING_FONTS, true)
+        set(v) = sp.edit().putBoolean(KEY_NOTIFY_MISSING_FONTS, v).apply()
 
     var showGridAuthor: Boolean
         get() = sp.getBoolean(KEY_SHOW_GRID_AUTHOR, true)
@@ -279,7 +305,7 @@ class PrefsManager(context: Context) {
 
     /** Fingerprint of UI layout prefs so MainActivity knows when to rebuild layout on resume. */
     fun uiLayoutFingerprint(context: Context): String =
-        "${effectiveTheme(context).ordinal}|$showHistoryTab|$gridColumns|$cardDensity|$navBarPosition|$fabPosition|$showContinueReadingCard|$showGridAuthor|$showCoverProgressBadge|$showCoverFormatBadge|$showHeaderSubtitle|$lowRamMode|${engineMode.ordinal}"
+        "${effectiveTheme(context).ordinal}|$showHistoryTab|$gridColumns|$cardDensity|$navBarPosition|$fabPosition|$continueReadingStyle|$showGridAuthor|$showCoverProgressBadge|$showCoverFormatBadge|$showHeaderSubtitle|$lowRamMode|${engineMode.ordinal}"
 
     fun exportToJson(): JSONObject = JSONObject().apply {
         put(KEY_ENGINE_MODE, engineMode.ordinal)
@@ -316,7 +342,10 @@ class PrefsManager(context: Context) {
         put(KEY_FAB_POS, fabPosition)
         put(KEY_STATUS_STRIP_POS, statusStripPosition)
         put(KEY_TAP_ZONE_MODE, tapZoneMode)
+        put(KEY_CONTINUE_STYLE, continueReadingStyle)
         put(KEY_SHOW_HERO_CARD, showContinueReadingCard)
+        put(KEY_USE_BOOK_FONTS, useBookEmbeddedFonts)
+        put(KEY_NOTIFY_MISSING_FONTS, notifyMissingFonts)
         put(KEY_SHOW_GRID_AUTHOR, showGridAuthor)
         put(KEY_SHOW_COVER_PROGRESS, showCoverProgressBadge)
         put(KEY_SHOW_COVER_FORMAT, showCoverFormatBadge)
@@ -361,7 +390,10 @@ class PrefsManager(context: Context) {
         if (obj.has(KEY_FAB_POS)) fabPosition = obj.optInt(KEY_FAB_POS, 0)
         if (obj.has(KEY_STATUS_STRIP_POS)) statusStripPosition = obj.optInt(KEY_STATUS_STRIP_POS, 0)
         if (obj.has(KEY_TAP_ZONE_MODE)) tapZoneMode = obj.optInt(KEY_TAP_ZONE_MODE, 0)
-        if (obj.has(KEY_SHOW_HERO_CARD)) showContinueReadingCard = obj.optBoolean(KEY_SHOW_HERO_CARD, true)
+        if (obj.has(KEY_CONTINUE_STYLE)) continueReadingStyle = obj.optInt(KEY_CONTINUE_STYLE, 0)
+        else if (obj.has(KEY_SHOW_HERO_CARD)) continueReadingStyle = if (obj.optBoolean(KEY_SHOW_HERO_CARD, true)) 1 else 2
+        if (obj.has(KEY_USE_BOOK_FONTS)) useBookEmbeddedFonts = obj.optBoolean(KEY_USE_BOOK_FONTS, true)
+        if (obj.has(KEY_NOTIFY_MISSING_FONTS)) notifyMissingFonts = obj.optBoolean(KEY_NOTIFY_MISSING_FONTS, true)
         if (obj.has(KEY_SHOW_GRID_AUTHOR)) showGridAuthor = obj.optBoolean(KEY_SHOW_GRID_AUTHOR, true)
         if (obj.has(KEY_SHOW_COVER_PROGRESS)) showCoverProgressBadge = obj.optBoolean(KEY_SHOW_COVER_PROGRESS, true)
         if (obj.has(KEY_SHOW_COVER_FORMAT)) showCoverFormatBadge = obj.optBoolean(KEY_SHOW_COVER_FORMAT, false)
@@ -409,7 +441,10 @@ class PrefsManager(context: Context) {
         private const val KEY_FAB_POS = "fab_pos"
         private const val KEY_STATUS_STRIP_POS = "status_strip_pos"
         private const val KEY_TAP_ZONE_MODE = "tap_zone_mode"
+        private const val KEY_CONTINUE_STYLE = "continue_reading_style"
         private const val KEY_SHOW_HERO_CARD = "show_hero_card"
+        private const val KEY_USE_BOOK_FONTS = "use_book_embedded_fonts"
+        private const val KEY_NOTIFY_MISSING_FONTS = "notify_missing_fonts"
         private const val KEY_SHOW_GRID_AUTHOR = "show_grid_author"
         private const val KEY_SHOW_COVER_PROGRESS = "show_cover_progress"
         private const val KEY_SHOW_COVER_FORMAT = "show_cover_format"

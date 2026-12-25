@@ -65,6 +65,7 @@ class MainActivity : Activity() {
     private lateinit var sortBtn: ImageView
     private var topAddBtn: ImageView? = null
     private lateinit var fab: LinearLayout
+    private lateinit var continueFab: LinearLayout
     private lateinit var bottomNav: LinearLayout
     private lateinit var loadingOverlay: FrameLayout
     private lateinit var loadingLabel: TextView
@@ -266,7 +267,13 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         val fabPos = app.prefs.fabPosition
-        val bottomPadDp = if (fabPos == 2) 24f else 84f
+        val contStyle = app.prefs.continueReadingStyle
+        val bottomPadDp = when {
+            fabPos == 2 && contStyle == 0 -> 84f
+            fabPos == 2 -> 24f
+            contStyle == 0 -> 136f
+            else -> 84f
+        }
         val bodyColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, UiUtils.dp(this@MainActivity, 2f), pad, UiUtils.dp(this@MainActivity, bottomPadDp))
@@ -322,6 +329,41 @@ class MainActivity : Activity() {
                     setMargins(pad, 0, 0, fabBottomMargin)
                 } else {
                     setMargins(0, 0, pad, fabBottomMargin)
+                }
+            }
+        )
+
+        // Compact Floating Continue Reading Pill (positioned directly above the + Add button)
+        continueFab = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = UiUtils.rippleBg(
+                theme.surface,
+                Color.argb(36, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent)),
+                16f,
+                this@MainActivity,
+                theme.divider
+            )
+            elevation = UiUtils.dpF(this@MainActivity, 5f)
+            setPadding(
+                UiUtils.dp(this@MainActivity, 8f),
+                UiUtils.dp(this@MainActivity, 6f),
+                UiUtils.dp(this@MainActivity, 12f),
+                UiUtils.dp(this@MainActivity, 6f)
+            )
+            isClickable = true
+            isFocusable = true
+        }
+        val contBottomMargin = if (fabPos == 2) fabBottomMargin else (fabBottomMargin + UiUtils.dp(this, 56f))
+        root.addView(
+            continueFab,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = if (fabPos == 1) (Gravity.BOTTOM or Gravity.START) else (Gravity.BOTTOM or Gravity.END)
+                if (fabPos == 1) {
+                    setMargins(pad, 0, 0, contBottomMargin)
+                } else {
+                    setMargins(0, 0, pad, contBottomMargin)
                 }
             }
         )
@@ -510,6 +552,7 @@ class MainActivity : Activity() {
                 sortBtn.visibility = View.VISIBLE
                 viewToggleBtn.visibility = View.VISIBLE
                 fab.visibility = View.GONE
+                continueFab.visibility = View.GONE
                 topAddBtn?.visibility = View.GONE
                 renderFavoritesTab(theme)
             }
@@ -518,6 +561,7 @@ class MainActivity : Activity() {
                 sortBtn.visibility = View.GONE
                 viewToggleBtn.visibility = View.GONE
                 fab.visibility = View.GONE
+                continueFab.visibility = View.GONE
                 topAddBtn?.visibility = View.GONE
                 renderHistoryTab(theme)
             }
@@ -530,13 +574,21 @@ class MainActivity : Activity() {
         val books = app.db.getAllBooks(app.prefs.sortOrder, currentQuery, libraryId = libId)
 
         if (books.isEmpty() && currentQuery.isEmpty()) {
+            continueFab.visibility = View.GONE
             renderEmptyLibraryState(activeLib, theme)
             return
         }
 
-        val recent = if (currentQuery.isEmpty() && app.prefs.showContinueReadingCard) app.db.getMostRecentBook(libId) else null
-        if (recent != null) {
+        val contStyle = app.prefs.continueReadingStyle
+        val recent = if (currentQuery.isEmpty() && contStyle != 2) app.db.getMostRecentBook(libId) else null
+        if (recent != null && contStyle == 1) {
+            continueFab.visibility = View.GONE
             heroContainer.addView(buildHeroCard(recent, theme))
+        } else if (recent != null && contStyle == 0) {
+            populateContinuePill(recent, theme)
+            continueFab.visibility = View.VISIBLE
+        } else {
+            continueFab.visibility = View.GONE
         }
 
         // Section label row (+ optional Rescan button if folder-linked)
@@ -851,6 +903,40 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun populateContinuePill(book: Book, theme: org.paperlight.reader.data.ReadingTheme) {
+        continueFab.removeAllViews()
+        continueFab.setOnClickListener { openBook(book) }
+        continueFab.setOnLongClickListener { showBookMenu(book); true }
+
+        // Tiny rounded book cover thumbnail
+        continueFab.addView(createCoverView(book, 24, 34))
+
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = UiUtils.dp(this@MainActivity, 8f)
+            }
+        }
+        info.addView(TextView(this).apply {
+            text = book.title
+            textSize = 12f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = UiUtils.dp(this@MainActivity, 128f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.text)
+        })
+        val pct = (book.progress * 100).toInt().coerceIn(0, 100)
+        info.addView(TextView(this).apply {
+            text = if (book.finished) "Finished" else "$pct% · Continue"
+            textSize = 10.5f
+            maxLines = 1
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.accent)
+        })
+        continueFab.addView(info)
+    }
+
     private fun buildHeroCard(book: Book, theme: org.paperlight.reader.data.ReadingTheme): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -933,13 +1019,14 @@ class MainActivity : Activity() {
     private fun renderGrid(books: List<Book>, theme: org.paperlight.reader.data.ReadingTheme) {
         val cols = resolveGridColumns()
         val densityMode = app.prefs.cardDensity
+        val isCompact = densityMode == 0
         val gapDp = when (densityMode) {
-            0 -> 7f
+            0 -> 6f
             2 -> 14f
             else -> 10f
         }
         val rowMarginDp = when (densityMode) {
-            0 -> 10f
+            0 -> 6f
             2 -> 20f
             else -> 16f
         }
@@ -1039,23 +1126,25 @@ class MainActivity : Activity() {
                     })
                 }
                 item.addView(coverFrame)
-                item.addView(TextView(this).apply {
-                    text = book.title
-                    textSize = titleSp
-                    maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.END
-                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                    setTextColor(theme.text)
-                    setPadding(0, UiUtils.dp(this@MainActivity, if (densityMode == 0) 4f else 6f), 0, 0)
-                })
-                if (showAuthor) {
+                if (!isCompact) {
                     item.addView(TextView(this).apply {
-                        text = book.author
-                        textSize = authorSp
-                        maxLines = 1
+                        text = book.title
+                        textSize = titleSp
+                        maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
-                        setTextColor(theme.muted)
+                        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                        setTextColor(theme.text)
+                        setPadding(0, UiUtils.dp(this@MainActivity, 6f), 0, 0)
                     })
+                    if (showAuthor) {
+                        item.addView(TextView(this).apply {
+                            text = book.author
+                            textSize = authorSp
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            setTextColor(theme.muted)
+                        })
+                    }
                 }
                 row.addView(item)
             }
@@ -1765,9 +1854,15 @@ class MainActivity : Activity() {
             2 -> "Top Bar"
             else -> "Bottom Right"
         }
+        val contLabel = when (app.prefs.continueReadingStyle) {
+            1 -> "Top Card"
+            2 -> "Hidden"
+            else -> "Floating"
+        }
         val items = arrayOf(
             "Grid Columns: $gridLabel",
             "Card Density: $densityLabel",
+            "Continue Button: $contLabel",
             "Navigation Bar: $navLabel",
             "Add (+) Button: $fabLabel",
             "More UI & Backup Settings…"
@@ -1790,7 +1885,7 @@ class MainActivity : Activity() {
                             }.show()
                     }
                     1 -> {
-                        val opts = arrayOf("Compact", "Standard", "Spacious")
+                        val opts = arrayOf("Compact (No Titles)", "Standard", "Spacious")
                         UiUtils.themedDialog(this, theme)
                             .setTitle("Card Density")
                             .setSingleChoiceItems(opts, app.prefs.cardDensity.coerceIn(0, 2)) { d, i ->
@@ -1801,16 +1896,27 @@ class MainActivity : Activity() {
                             }.show()
                     }
                     2 -> {
+                        val opts = arrayOf("Floating (Above Add)", "Top Card (Classic)", "Hidden")
+                        UiUtils.themedDialog(this, theme)
+                            .setTitle("Continue Reading Button")
+                            .setSingleChoiceItems(opts, app.prefs.continueReadingStyle.coerceIn(0, 2)) { d, i ->
+                                app.prefs.continueReadingStyle = i
+                                d.dismiss()
+                                buildUi()
+                                refreshCurrentTab()
+                            }.show()
+                    }
+                    3 -> {
                         app.prefs.navBarPosition = if (app.prefs.navBarPosition == 1) 0 else 1
                         buildUi()
                         refreshCurrentTab()
                     }
-                    3 -> {
+                    4 -> {
                         app.prefs.fabPosition = (app.prefs.fabPosition + 1) % 3
                         buildUi()
                         refreshCurrentTab()
                     }
-                    4 -> startActivity(Intent(this, SettingsActivity::class.java))
+                    5 -> startActivity(Intent(this, SettingsActivity::class.java))
                 }
             }
             .show()
@@ -1833,6 +1939,7 @@ class MainActivity : Activity() {
         val actions = ArrayList<() -> Unit>()
 
         items.add("Open Book"); actions.add { openBook(book) }
+        items.add("Book Information"); actions.add { showBookInfoDialog(book) }
         items.add(if (book.isFavorite) "Remove from Favorites" else "Add to Favorites")
         actions.add {
             app.db.setFavorite(book.id, !book.isFavorite)
@@ -1896,6 +2003,209 @@ class MainActivity : Activity() {
             .setTitle(book.title)
             .setItems(items.toTypedArray()) { _, which -> actions[which].invoke() }
             .show()
+    }
+
+    private fun showBookInfoDialog(book: Book) {
+        val theme = app.prefs.effectiveTheme(this)
+        val libName = app.db.getLibrary(book.libraryId)?.name ?: "Main Library"
+        val bmCount = app.db.getBookmarks(book.id).size
+        val pct = (book.progress * 100f).toInt().coerceIn(0, 100)
+        val unitLabel = if (book.format == BookFormat.PDF || book.format == BookFormat.CBZ) "pages" else "chapters"
+        val addedStr = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(book.addedAt))
+        val lastReadStr = if (book.lastReadAt > 0L) dateFmt.format(Date(book.lastReadAt)) else "Not opened yet"
+
+        val rootBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(theme.surface)
+        }
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiUtils.dp(this@MainActivity, 18f), UiUtils.dp(this@MainActivity, 16f), UiUtils.dp(this@MainActivity, 18f), UiUtils.dp(this@MainActivity, 12f))
+        }
+
+        // Top Header: Cover + Title + Author + Format Pill
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiUtils.dp(this@MainActivity, 12f)
+            }
+        }
+        topRow.addView(createCoverView(book, 56, 82))
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = UiUtils.dp(this@MainActivity, 12f)
+            }
+        }
+        titleCol.addView(TextView(this).apply {
+            text = book.title
+            textSize = 15.5f
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            setTextColor(theme.text)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = book.author
+            textSize = 12.5f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(theme.muted)
+            setPadding(0, UiUtils.dp(this@MainActivity, 3f), 0, UiUtils.dp(this@MainActivity, 5f))
+        })
+        val badgeText = buildString {
+            append(book.format.label)
+            if (book.isFavorite) append("  ·  ★ Favorite")
+            if (book.finished) append("  ·  Finished")
+        }
+        titleCol.addView(TextView(this).apply {
+            text = badgeText
+            textSize = 10.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.accent)
+        })
+        topRow.addView(titleCol)
+        body.addView(topRow)
+
+        fun addMetaRow(target: LinearLayout, label: String, value: String) {
+            if (value.isBlank()) return
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, UiUtils.dp(this@MainActivity, 3f), 0, UiUtils.dp(this@MainActivity, 3f))
+            }
+            r.addView(TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(theme.muted)
+                layoutParams = LinearLayout.LayoutParams(UiUtils.dp(this@MainActivity, 86f), ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
+            r.addView(TextView(this).apply {
+                text = value
+                textSize = 12f
+                setTextColor(theme.text)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            target.addView(r)
+        }
+
+        val metaBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        addMetaRow(metaBox, "Library", libName)
+        addMetaRow(metaBox, "File Size", UiUtils.formatBytes(book.fileSizeBytes))
+        addMetaRow(metaBox, "Length", "${book.chapterCount} $unitLabel")
+        addMetaRow(metaBox, "Bookmarks", "$bmCount saved")
+        addMetaRow(metaBox, "Added", addedStr)
+        addMetaRow(metaBox, "Last Read", lastReadStr)
+        val displayPath = if (book.filePath.startsWith("content://")) {
+            Uri.decode(book.filePath.substringAfterLast('/'))
+        } else {
+            book.filePath
+        }
+        addMetaRow(metaBox, "Source", displayPath)
+        body.addView(metaBox)
+
+        // Placeholder container for async EPUB metadata (Publisher, Language, Embedded Fonts, Description)
+        val extraMetaBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(extraMetaBox)
+
+        scroll.addView(body)
+        rootBox.addView(scroll)
+
+        // Compact bottom progress bar + percentage indicator (minimal vertical footprint)
+        rootBox.addView(View(this).apply {
+            setBackgroundColor(theme.divider)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@MainActivity, 1f))
+        })
+        val progressFooter = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(theme.bg)
+            setPadding(UiUtils.dp(this@MainActivity, 18f), UiUtils.dp(this@MainActivity, 9f), UiUtils.dp(this@MainActivity, 18f), UiUtils.dp(this@MainActivity, 9f))
+        }
+        val barTrack = FrameLayout(this).apply {
+            background = UiUtils.roundedBg(theme.divider, 3f, this@MainActivity)
+            layoutParams = LinearLayout.LayoutParams(0, UiUtils.dp(this@MainActivity, 5f), 1f).apply {
+                rightMargin = UiUtils.dp(this@MainActivity, 10f)
+            }
+        }
+        val barFill = View(this).apply {
+            background = UiUtils.roundedBg(theme.accent, 3f, this@MainActivity)
+            layoutParams = FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        barTrack.addView(barFill)
+        barTrack.post {
+            val targetW = ((barTrack.width * pct) / 100).coerceAtLeast(if (pct > 0) UiUtils.dp(this, 5f) else 0)
+            barFill.layoutParams = FrameLayout.LayoutParams(targetW, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        progressFooter.addView(barTrack)
+        val posShort = if (book.chapterCount > 1) {
+            val cur = (book.currentChapter + 1).coerceIn(1, book.chapterCount)
+            val prefix = if (book.format == BookFormat.PDF || book.format == BookFormat.CBZ) "P" else "Ch"
+            "$pct% · $prefix $cur/${book.chapterCount}"
+        } else {
+            "$pct%"
+        }
+        progressFooter.addView(TextView(this).apply {
+            text = if (book.finished) "100% · Done" else posShort
+            textSize = 11.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.accent)
+        })
+        rootBox.addView(progressFooter)
+
+        val dlg = UiUtils.themedDialog(this, theme)
+            .setView(rootBox)
+            .setPositiveButton("Open") { _, _ -> openBook(book) }
+            .setNegativeButton("Close", null)
+            .create()
+        dlg.show()
+
+        // Enrich with EPUB embedded metadata & fonts asynchronously without blocking dialog open
+        if (book.format == BookFormat.EPUB) {
+            app.ioExecutor.execute {
+                try {
+                    val f = org.paperlight.reader.data.BookSource.openAsReadableFile(this, book.filePath, book.format) ?: return@execute
+                    val p = org.paperlight.reader.parsers.ParserFactory.create(book.format, f)
+                    try {
+                        p.open()
+                        val meta = p.readMetadata()
+                        val fonts = p.inspectFonts()
+                        mainHandler.post {
+                            if (isFinishing || isDestroyed || !dlg.isShowing) return@post
+                            for ((k, v) in meta) {
+                                if (k == "Description") continue
+                                addMetaRow(extraMetaBox, k, v)
+                            }
+                            if (fonts.embeddedFonts.isNotEmpty()) {
+                                val fNames = fonts.embeddedFonts.map { it.familyName }.distinct().take(3).joinToString(", ")
+                                addMetaRow(extraMetaBox, "Fonts", "$fNames (${fonts.embeddedFonts.size})")
+                            }
+                            val desc = meta["Description"]
+                            if (!desc.isNullOrBlank()) {
+                                extraMetaBox.addView(TextView(this@MainActivity).apply {
+                                    text = desc
+                                    textSize = 11.5f
+                                    setLineSpacing(0f, 1.3f)
+                                    setTextColor(theme.muted)
+                                    setPadding(0, UiUtils.dp(this@MainActivity, 8f), 0, 0)
+                                })
+                            }
+                        }
+                    } finally {
+                        p.close()
+                        if (f.absolutePath.startsWith(File(cacheDir, "active_book").absolutePath)) {
+                            runCatching { f.delete() }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     private fun showMoveBookDialog(book: Book) {

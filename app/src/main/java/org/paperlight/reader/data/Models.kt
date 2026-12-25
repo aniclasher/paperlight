@@ -151,13 +151,28 @@ enum class FontFamilyOption(val label: String) {
     SERIF("Serif"),
     SANS("Sans"),
     MONO("Mono"),
-    CUSTOM("Custom");
+    CUSTOM("Custom"),
+    BOOK("Book"),
+    CONDENSED("Cond");
 
     companion object {
         fun fromOrdinal(ordinal: Int): FontFamilyOption =
             entries.getOrNull(ordinal) ?: SERIF
     }
 }
+
+data class BookFontInfo(
+    val familyName: String,
+    val zipPath: String,
+    val format: String
+)
+
+data class BookFontReport(
+    val embeddedFonts: List<BookFontInfo> = emptyList(),
+    val referencedFamilies: List<String> = emptyList(),
+    val missingFamilies: List<String> = emptyList(),
+    val unsupportedEmbedded: List<String> = emptyList()
+)
 
 data class Library(
     val id: Long = 0L,

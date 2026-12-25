@@ -1,8 +1,22 @@
 # Paperlight
 
-> **v1.2.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
+> **v1.3.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
 Paperlight is an offline-first ebook reader built for **instant loading**, **buttery-smooth page turns**, **low memory usage (2 GB RAM friendly)**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
+
+## What's New in v1.3.0
+
+- **Book Information Dialog (Long-Press Menu):**
+  - Added **Book Information** to every book's long-press menu showing cover, title, author, library, format, file size, chapter/page count, bookmarks, added/last-read dates, source path, and async EPUB Dublin Core metadata (publisher, language, published date, embedded fonts, description).
+  - Includes a compact, space-saving **completion progress bar + percentage indicator** pinned at the bottom of the dialog.
+- **Compact Floating Continue Reading Button:**
+  - Replaced the large top Continue Reading card by default with a sleek **floating Continue pill** positioned directly above the `+ Add` button, displaying a mini cover thumbnail, shortened title, and completion percentage.
+  - Choose between **Floating**, **Top Card (Classic)**, or **Hidden** in Settings or the quick layout menu (long-press the grid icon).
+- **Title-Free Compact Grid Mode:**
+  - **Compact** card density now hides book titles and authors below covers so more books fit cleanly on screen.
+- **Embedded Book Font Support & Missing-Font Alerts:**
+  - Automatically detects and extracts embedded `.ttf`/`.otf` fonts from EPUB files (`Book` font option + new `Condensed` system font in the Display sheet).
+  - Inspects EPUB stylesheets on open and shows a non-blocking **Missing Book Font** notice with a quick **Load TTF** button whenever referenced fonts are missing or unsupported on Android.
 
 ## What's New in v1.2.0
 

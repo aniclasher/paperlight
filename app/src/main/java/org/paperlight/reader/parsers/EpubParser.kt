@@ -1,5 +1,7 @@
 package org.paperlight.reader.parsers
 
+import org.paperlight.reader.data.BookFontInfo
+import org.paperlight.reader.data.BookFontReport
 import org.paperlight.reader.data.BookImageItem
 import org.paperlight.reader.data.SearchHit
 import org.paperlight.reader.data.TocItem
@@ -23,6 +25,7 @@ class EpubParser(private val file: File) : BookParser {
     private val tocList = ArrayList<TocItem>()
     private var coverHref: String? = null
     private var approxChars: Long = 0L
+    private val metadataMap = LinkedHashMap<String, String>()
 
     override var title: String? = null
         private set
@@ -147,6 +150,143 @@ class EpubParser(private val file: File) : BookParser {
         return ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
     }
 
+    private fun isFontPath(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in setOf("ttf", "otf", "woff", "woff2")
+    }
+
+    override fun readMetadata(): Map<String, String> = LinkedHashMap(metadataMap)
+
+    override fun readFontBytes(zipPath: String): ByteArray? {
+        val zf = zip ?: return null
+        val ze = findZipEntry(zf, zipPath) ?: return null
+        if (ze.size > 8L * 1024L * 1024L) return null
+        return zf.getInputStream(ze).use { it.readBytes() }
+    }
+
+    override fun inspectFonts(): BookFontReport {
+        val zf = zip ?: return BookFontReport()
+        val usableFonts = ArrayList<BookFontInfo>()
+        val unsupported = LinkedHashSet<String>()
+        val seenPaths = HashSet<String>()
+        val familyByPath = HashMap<String, String>()
+
+        // 1. Scan CSS files for @font-face declarations and font-family references
+        val referenced = LinkedHashSet<String>()
+        val fontFaceRegex = Regex("""@font-face\s*\{([^}]*)\}""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val familyDeclRegex = Regex("""font-family\s*:\s*([^;}{\n]+)""", RegexOption.IGNORE_CASE)
+        val urlRegex = Regex("""url\(\s*['"]?([^)'"\s]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
+
+        var totalCssRead = 0
+        for (m in manifest.values) {
+            if (totalCssRead >= 256 * 1024) break
+            val isCss = m.mediaType.contains("css", ignoreCase = true) || m.href.endsWith(".css", ignoreCase = true)
+            if (!isCss) continue
+            val cssPath = resolvePath(opfDir, m.href)
+            val cssDir = if (cssPath.contains('/')) cssPath.substringBeforeLast('/') + "/" else ""
+            val css = readZipText(zf, cssPath) ?: continue
+            totalCssRead += css.length
+
+            // Parse @font-face blocks
+            for (match in fontFaceRegex.findAll(css)) {
+                val block = match.groupValues[1]
+                val famRaw = familyDeclRegex.find(block)?.groupValues?.get(1)?.trim() ?: ""
+                val fam = famRaw.split(',').firstOrNull()?.trim()?.trim('\'', '"') ?: ""
+                for (u in urlRegex.findAll(block)) {
+                    val rawUrl = u.groupValues[1].substringBefore('#').substringBefore('?')
+                    val resolved = normalizeKey(resolvePath(cssDir, rawUrl))
+                    if (fam.isNotEmpty()) {
+                        familyByPath[resolved] = fam
+                    }
+                }
+            }
+
+            // Strip @font-face blocks before collecting referenced font-family names
+            val cssWithoutFace = fontFaceRegex.replace(css, "")
+            for (fm in familyDeclRegex.findAll(cssWithoutFace)) {
+                val rawList = fm.groupValues[1]
+                for (part in rawList.split(',')) {
+                    val clean = part.trim().trim('\'', '"').trim()
+                    if (clean.isNotEmpty() && !isGenericOrSystemFont(clean)) {
+                        referenced.add(clean)
+                    }
+                }
+            }
+        }
+
+        // 2. Collect embedded font files from manifest and ZIP entries
+        fun registerFontEntry(entryName: String) {
+            val norm = normalizeKey(entryName)
+            if (!seenPaths.add(norm)) return
+            val ext = entryName.substringAfterLast('.', "").lowercase()
+            val baseName = entryName.substringAfterLast('/').substringBeforeLast('.')
+            val famName = familyByPath[norm] ?: baseName
+            if (ext == "ttf" || ext == "otf") {
+                usableFonts.add(BookFontInfo(familyName = famName, zipPath = entryName, format = ext))
+            } else if (ext == "woff" || ext == "woff2") {
+                unsupported.add("$famName (.$ext)")
+            }
+        }
+
+        for (m in manifest.values) {
+            if (isFontPath(m.href) || m.mediaType.contains("font", ignoreCase = true)) {
+                val resolved = resolvePath(opfDir, m.href)
+                val ze = findZipEntry(zf, resolved) ?: continue
+                registerFontEntry(ze.name)
+            }
+        }
+        val entries = zf.entries()
+        while (entries.hasMoreElements()) {
+            val ze = entries.nextElement()
+            if (!ze.isDirectory && isFontPath(ze.name)) {
+                registerFontEntry(ze.name)
+            }
+        }
+
+        // 3. Determine which referenced font families are missing from usable embedded fonts
+        val availableKeys = HashSet<String>()
+        for (f in usableFonts) {
+            availableKeys.add(normalizeFontName(f.familyName))
+            val stem = f.zipPath.substringAfterLast('/').substringBeforeLast('.')
+            availableKeys.add(normalizeFontName(stem))
+        }
+        val missing = ArrayList<String>()
+        for (ref in referenced) {
+            val normRef = normalizeFontName(ref)
+            val matched = availableKeys.any { avail ->
+                avail == normRef || avail.contains(normRef) || normRef.contains(avail)
+            }
+            if (!matched) {
+                missing.add(ref)
+            }
+        }
+
+        return BookFontReport(
+            embeddedFonts = usableFonts,
+            referencedFamilies = referenced.toList(),
+            missingFamilies = missing,
+            unsupportedEmbedded = unsupported.toList()
+        )
+    }
+
+    private fun normalizeFontName(name: String): String =
+        name.lowercase().replace(Regex("[^a-z0-9]"), "")
+
+    private fun isGenericOrSystemFont(name: String): Boolean {
+        val low = name.lowercase().trim()
+        return low in setOf(
+            "serif", "sans-serif", "monospace", "monospaced", "cursive", "fantasy",
+            "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace",
+            "inherit", "initial", "unset", "default", "normal",
+            "-apple-system", "blinkmacsystemfont", "segoe ui",
+            "roboto", "droid sans", "droid serif", "droid sans mono",
+            "noto serif", "noto sans", "noto sans cjk",
+            "sans-serif-condensed", "sans-serif-light", "sans-serif-medium", "sans-serif-thin",
+            "arial", "helvetica", "helvetica neue", "times", "times new roman",
+            "georgia", "palatino", "courier", "courier new", "verdana", "tahoma", "trebuchet ms"
+        )
+    }
+
     override fun chapterTitle(index: Int): String {
         if (spine.isEmpty()) return title ?: "Book"
         val safeIdx = index.coerceIn(0, spine.lastIndex)
@@ -248,6 +388,21 @@ class EpubParser(private val file: File) : BookParser {
                         when (currentTag) {
                             "title" -> if (title == null) title = txt
                             "creator" -> if (author == null) author = txt
+                            "publisher" -> metadataMap.putIfAbsent("Publisher", txt)
+                            "language" -> metadataMap.putIfAbsent("Language", txt.uppercase())
+                            "date" -> metadataMap.putIfAbsent("Published", txt.take(10))
+                            "identifier" -> if (txt.length <= 48) metadataMap.putIfAbsent("Identifier", txt)
+                            "subject" -> {
+                                val existing = metadataMap["Subjects"]
+                                if (existing == null) metadataMap["Subjects"] = txt
+                                else if (existing.length < 90 && !existing.contains(txt, ignoreCase = true)) {
+                                    metadataMap["Subjects"] = "$existing, $txt"
+                                }
+                            }
+                            "description" -> {
+                                val clean = HtmlLiteParser.stripToPlainText(txt).replace("""\s+""".toRegex(), " ").trim()
+                                if (clean.isNotEmpty()) metadataMap.putIfAbsent("Description", clean.take(360))
+                            }
                         }
                     }
                 }

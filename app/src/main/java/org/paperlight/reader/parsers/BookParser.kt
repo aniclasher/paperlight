@@ -1,5 +1,6 @@
 package org.paperlight.reader.parsers
 
+import org.paperlight.reader.data.BookFontReport
 import org.paperlight.reader.data.BookImageItem
 import org.paperlight.reader.data.SearchHit
 import org.paperlight.reader.data.TocItem
@@ -34,4 +35,10 @@ interface BookParser : Closeable {
     fun listImages(): List<BookImageItem> = emptyList()
     /** Reads raw bytes of one bundled image by its key from listImages(). */
     fun readImage(key: String): ByteArray? = null
+    /** Inspects embedded fonts and CSS-referenced fonts (reporting any missing/unsupported fonts). */
+    fun inspectFonts(): BookFontReport = BookFontReport()
+    /** Reads raw bytes of an embedded font file by its archive path. */
+    fun readFontBytes(zipPath: String): ByteArray? = null
+    /** Returns optional rich metadata (publisher, language, date, description, etc.). */
+    fun readMetadata(): Map<String, String> = emptyMap()
 }

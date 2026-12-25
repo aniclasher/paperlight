@@ -97,6 +97,15 @@ class ReaderEngineView(
     private var cachedCustomFontModMs: Long = -1L
     private var cachedCustomFontSize: Long = -1L
     private var cachedCustomTypeface: Typeface? = null
+    private var bookEmbeddedTypeface: Typeface? = null
+
+    fun setBookTypeface(tf: Typeface?) {
+        if (bookEmbeddedTypeface === tf) return
+        bookEmbeddedTypeface = tf
+        if (layout != null && (prefs.useBookEmbeddedFonts || prefs.fontFamily == FontFamilyOption.BOOK)) {
+            applyStyleChanges(preserveReadingPosition = true)
+        }
+    }
 
     // Search highlight span tracking & async layout status
     private var activeHighlightSpan: BackgroundColorSpan? = null
@@ -683,9 +692,14 @@ class ReaderEngineView(
     }
 
     private fun resolveTypeface(): Typeface {
+        if (prefs.useBookEmbeddedFonts && bookEmbeddedTypeface != null) {
+            return bookEmbeddedTypeface!!
+        }
         return when (prefs.fontFamily) {
+            FontFamilyOption.BOOK -> bookEmbeddedTypeface ?: Typeface.SERIF
             FontFamilyOption.SERIF -> Typeface.SERIF
             FontFamilyOption.SANS -> Typeface.SANS_SERIF
+            FontFamilyOption.CONDENSED -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
             FontFamilyOption.MONO -> Typeface.MONOSPACE
             FontFamilyOption.CUSTOM -> {
                 val p = prefs.customFontPath

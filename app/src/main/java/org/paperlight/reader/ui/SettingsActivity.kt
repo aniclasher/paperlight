@@ -147,7 +147,7 @@ class SettingsActivity : Activity() {
         }
         addSegmentedCard(
             "Grid Card Density",
-            "Adjust spacing and cover proportions across your bookshelf.",
+            "Compact hides book titles under covers for maximum shelf space; Standard and Spacious show titles.",
             listOf("Compact" to 0, "Standard" to 1, "Spacious" to 2),
             app.prefs.cardDensity,
             theme
@@ -195,8 +195,15 @@ class SettingsActivity : Activity() {
             app.prefs.tapZoneMode = chosen
             buildUi()
         }
-        addSwitchCard("Show Continue Reading Card", "Display the large resume card at the top of your library.", app.prefs.showContinueReadingCard, theme) {
-            app.prefs.showContinueReadingCard = it
+        addSegmentedCard(
+            "Continue Reading Button",
+            "Choose a compact floating button above the + Add button, the classic large card at the top, or hide it.",
+            listOf("Floating" to 0, "Top Card" to 1, "Hidden" to 2),
+            app.prefs.continueReadingStyle,
+            theme
+        ) { chosen ->
+            app.prefs.continueReadingStyle = chosen
+            buildUi()
         }
         addSwitchCard("Show Author on Grid Cards", "Display author names under book titles in grid view.", app.prefs.showGridAuthor, theme) {
             app.prefs.showGridAuthor = it
@@ -419,6 +426,12 @@ class SettingsActivity : Activity() {
         }
         content.addView(turnRow)
 
+        addSwitchCard("Use Book Embedded Fonts", "Automatically apply .ttf / .otf fonts bundled inside EPUB files when available.", app.prefs.useBookEmbeddedFonts, theme) {
+            app.prefs.useBookEmbeddedFonts = it
+        }
+        addSwitchCard("Notify Missing Book Fonts", "Alert at the start of a book if its stylesheets reference fonts missing from the file or device.", app.prefs.notifyMissingFonts, theme) {
+            app.prefs.notifyMissingFonts = it
+        }
         addSwitchCard("Volume Keys Turn Pages", "Use physical volume up/down buttons while reading.", app.prefs.volumeKeysTurnPages, theme) {
             app.prefs.volumeKeysTurnPages = it
         }
@@ -473,7 +486,7 @@ class SettingsActivity : Activity() {
             setPadding(UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f))
         }
         aboutCard.addView(TextView(this).apply {
-            text = "Paperlight v1.2.0 · Open Source (MIT)"
+            text = "Paperlight v1.3.0 · Open Source (MIT)"
             textSize = 14f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(theme.text)

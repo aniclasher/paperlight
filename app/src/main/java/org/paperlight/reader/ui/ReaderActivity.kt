@@ -132,6 +132,10 @@ class ReaderActivity : Activity() {
     private var appliedTheme: ReadingTheme? = null
     private var appliedCbzRtl = false
     private var appliedStatusStripPos = 0
+    private var bookTypeface: Typeface? = null
+    private var bookFontName: String? = null
+    private var fontNoticeBanner: LinearLayout? = null
+    private var missingFontNotified = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -632,6 +636,7 @@ class ReaderActivity : Activity() {
                         val p = ParserFactory.create(b.format, file)
                         p.open()
                         parser = p
+                        loadEmbeddedBookFonts(p)
                         loadChapterAsync(currentChapterIdx.coerceIn(0, p.chapterCount - 1), currentCharOffset, false)
                     } catch (e: Throwable) {
                         mainHandler.post {
@@ -689,6 +694,7 @@ class ReaderActivity : Activity() {
                     }
                 }
             }
+            ev.setBookTypeface(bookTypeface)
             engineView = ev
             val stripAtTop = app.prefs.statusStripPosition == 1
             contentHost.addView(
@@ -710,6 +716,123 @@ class ReaderActivity : Activity() {
             if (startKey != null) putExtra(ImageGalleryActivity.EXTRA_START_KEY, startKey)
             putExtra(ImageGalleryActivity.EXTRA_START_GRID, startGrid)
         })
+    }
+
+    private fun loadEmbeddedBookFonts(p: BookParser) {
+        try {
+            val report = p.inspectFonts()
+            var loadedTf: Typeface? = null
+            var loadedName: String? = null
+
+            if (report.embeddedFonts.isNotEmpty()) {
+                // Prefer regular/body font over bold/italic/display/heading variants
+                val primary = report.embeddedFonts.firstOrNull { f ->
+                    val low = (f.familyName + " " + f.zipPath).lowercase()
+                    !low.contains("bold") && !low.contains("italic") && !low.contains("oblique") &&
+                        !low.contains("heading") && !low.contains("title") && !low.contains("mono")
+                } ?: report.embeddedFonts.first()
+
+                val bytes = p.readFontBytes(primary.zipPath)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val fontDir = File(cacheDir, "active_fonts").apply { mkdirs() }
+                    val safeName = primary.zipPath.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val outFile = File(fontDir, safeName)
+                    FileOutputStream(outFile).use { it.write(bytes) }
+                    loadedTf = runCatching { Typeface.createFromFile(outFile) }.getOrNull()
+                    if (loadedTf != null) {
+                        loadedName = primary.familyName
+                    }
+                }
+            }
+
+            val missingList = ArrayList<String>()
+            missingList.addAll(report.missingFamilies)
+            if (loadedTf == null) {
+                missingList.addAll(report.unsupportedEmbedded)
+            }
+
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                bookTypeface = loadedTf
+                bookFontName = loadedName
+                if (loadedTf != null) {
+                    engineView?.setBookTypeface(loadedTf)
+                }
+                if (app.prefs.notifyMissingFonts && !missingFontNotified && missingList.isNotEmpty()) {
+                    missingFontNotified = true
+                    showMissingFontBanner(missingList.distinct())
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun showMissingFontBanner(missingFonts: List<String>) {
+        dismissFontNoticeBanner()
+        val theme = app.prefs.effectiveTheme(this)
+        val shown = missingFonts.take(3).joinToString(", ")
+        val extra = if (missingFonts.size > 3) " +${missingFonts.size - 3} more" else ""
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiUtils.roundedBg(theme.surface, 12f, this@ReaderActivity, theme.accent, 1.2f)
+            elevation = UiUtils.dpF(this@ReaderActivity, 6f)
+            setPadding(UiUtils.dp(this@ReaderActivity, 12f), UiUtils.dp(this@ReaderActivity, 9f), UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 9f))
+        }
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = UiUtils.dp(this@ReaderActivity, 8f)
+            }
+        }
+        textCol.addView(TextView(this).apply {
+            text = "Missing book font: $shown$extra"
+            textSize = 12f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.text)
+        })
+        textCol.addView(TextView(this).apply {
+            text = "Using fallback font. You can load a custom TTF/OTF."
+            textSize = 10.5f
+            setTextColor(theme.muted)
+        })
+        banner.addView(textCol)
+        banner.addView(TextView(this).apply {
+            text = "Load TTF"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.accent)
+            background = UiUtils.rippleBg(
+                Color.TRANSPARENT,
+                Color.argb(28, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent)),
+                7f,
+                this@ReaderActivity,
+                theme.accent
+            )
+            setPadding(UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 5f), UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 5f))
+            setOnClickListener {
+                dismissFontNoticeBanner()
+                pickCustomFont()
+            }
+        })
+        banner.addView(UiUtils.iconButton(this, R.drawable.ic_close, theme.muted, 30f) {
+            dismissFontNoticeBanner()
+        })
+        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+            val m = UiUtils.dp(this@ReaderActivity, 12f)
+            setMargins(m, UiUtils.dp(this@ReaderActivity, 28f), m, 0)
+        }
+        fontNoticeBanner = banner
+        root.addView(banner, lp)
+        mainHandler.postDelayed({ dismissFontNoticeBanner() }, 8500L)
+    }
+
+    private fun dismissFontNoticeBanner() {
+        val b = fontNoticeBanner ?: return
+        root.removeView(b)
+        fontNoticeBanner = null
     }
 
     private fun loadChapterAsync(
@@ -1465,33 +1588,67 @@ class ReaderActivity : Activity() {
         }
         sheet.addView(themeRow)
 
-        // Font Family
-        sheet.addView(sheetLabel("FONT", theme))
-        val fontRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (f in FontFamilyOption.entries) {
-            val sel = app.prefs.fontFamily == f
-            fontRow.addView(TextView(this).apply {
-                text = if (f == FontFamilyOption.CUSTOM) "TTF…" else f.label
-                textSize = 11.5f
-                gravity = Gravity.CENTER
-                setTextColor(if (sel) Color.WHITE else theme.text)
-                background = UiUtils.roundedBg(if (sel) theme.accent else theme.bg, 8f, this@ReaderActivity, if (sel) 0 else theme.divider, 1f)
-                setPadding(0, UiUtils.dp(this@ReaderActivity, 7f), 0, UiUtils.dp(this@ReaderActivity, 7f))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    rightMargin = UiUtils.dp(this@ReaderActivity, 5f)
+        // Font Family (2 clean rows: Book, Serif, Sans / Cond, Mono, TTF…)
+        val fontHeaderSuffix = if (bookFontName != null && (app.prefs.useBookEmbeddedFonts || app.prefs.fontFamily == FontFamilyOption.BOOK)) {
+            " · $bookFontName"
+        } else ""
+        sheet.addView(sheetLabel("FONT$fontHeaderSuffix", theme))
+        val orderedFonts = listOf(
+            FontFamilyOption.BOOK, FontFamilyOption.SERIF, FontFamilyOption.SANS,
+            FontFamilyOption.CONDENSED, FontFamilyOption.MONO, FontFamilyOption.CUSTOM
+        )
+        val usingEmbeddedNow = app.prefs.useBookEmbeddedFonts && bookTypeface != null
+        for (rowStart in orderedFonts.indices step 3) {
+            val fontRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (rowStart > 0) topMargin = UiUtils.dp(this@ReaderActivity, 5f)
                 }
-                setOnClickListener {
-                    if (f == FontFamilyOption.CUSTOM && app.prefs.customFontPath == null) {
-                        pickCustomFont()
-                    } else {
-                        app.prefs.fontFamily = f
-                        applyLiveStyle()
-                        showStyleSheet()
+            }
+            for (c in 0 until 3) {
+                val f = orderedFonts.getOrNull(rowStart + c) ?: continue
+                val sel = if (f == FontFamilyOption.BOOK) {
+                    usingEmbeddedNow || app.prefs.fontFamily == FontFamilyOption.BOOK
+                } else {
+                    !usingEmbeddedNow && app.prefs.fontFamily == f
+                }
+                val labelText = when (f) {
+                    FontFamilyOption.CUSTOM -> "TTF…"
+                    FontFamilyOption.BOOK -> if (bookTypeface != null) "Book ✓" else "Book"
+                    else -> f.label
+                }
+                fontRow.addView(TextView(this).apply {
+                    text = labelText
+                    textSize = 11.5f
+                    gravity = Gravity.CENTER
+                    setTextColor(if (sel) Color.WHITE else theme.text)
+                    background = UiUtils.roundedBg(if (sel) theme.accent else theme.bg, 8f, this@ReaderActivity, if (sel) 0 else theme.divider, 1f)
+                    setPadding(0, UiUtils.dp(this@ReaderActivity, 7f), 0, UiUtils.dp(this@ReaderActivity, 7f))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (c < 2) rightMargin = UiUtils.dp(this@ReaderActivity, 5f)
                     }
-                }
-            })
+                    setOnClickListener {
+                        if (f == FontFamilyOption.CUSTOM && app.prefs.customFontPath == null) {
+                            pickCustomFont()
+                        } else if (f == FontFamilyOption.BOOK) {
+                            app.prefs.useBookEmbeddedFonts = true
+                            app.prefs.fontFamily = FontFamilyOption.BOOK
+                            if (bookTypeface == null) {
+                                Toast.makeText(this@ReaderActivity, "No embedded TTF/OTF in this book — using Serif fallback.", Toast.LENGTH_SHORT).show()
+                            }
+                            applyLiveStyle()
+                            showStyleSheet()
+                        } else {
+                            app.prefs.useBookEmbeddedFonts = false
+                            app.prefs.fontFamily = f
+                            applyLiveStyle()
+                            showStyleSheet()
+                        }
+                    }
+                })
+            }
+            sheet.addView(fontRow)
         }
-        sheet.addView(fontRow)
 
         // Font Size slider (updates label in-place without tearing down the sheet!)
         val sizeLabel = sheetLabel("SIZE (${String.format("%.1f", app.prefs.fontSizeSp)} sp)", theme)
@@ -1751,6 +1908,7 @@ class ReaderActivity : Activity() {
                     FileOutputStream(dest).use { output -> input.copyTo(output) }
                 }
                 app.prefs.customFontPath = dest.absolutePath
+                app.prefs.useBookEmbeddedFonts = false
                 app.prefs.fontFamily = FontFamilyOption.CUSTOM
                 applyLiveStyle()
                 showStyleSheet()
@@ -1857,6 +2015,7 @@ class ReaderActivity : Activity() {
                 runCatching { f.delete() }
             }
         }
+        runCatching { File(cacheDir, "active_fonts").deleteRecursively() }
     }
 
     companion object {
