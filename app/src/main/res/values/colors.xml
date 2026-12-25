@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pl_bg">#F7F4EE</color>
+    <color name="pl_surface">#FFFFFF</color>
+    <color name="pl_text">#1C1B18</color>
+    <color name="pl_text_muted">#6D6A62</color>
+    <color name="pl_accent">#2F5D50</color>
+    <color name="pl_divider">#E6E0D4</color>
+    <color name="pl_status_bar">#F7F4EE</color>
+</resources>

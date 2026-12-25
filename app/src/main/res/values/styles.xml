@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Paperlight" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/pl_accent</item>
+        <item name="android:colorAccent">@color/pl_accent</item>
+        <item name="android:windowBackground">@color/pl_bg</item>
+        <item name="android:statusBarColor">@color/pl_status_bar</item>
+        <item name="android:navigationBarColor">@color/pl_bg</item>
+    </style>
+
+    <style name="Theme.Paperlight.Reader" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/pl_accent</item>
+        <item name="android:colorAccent">@color/pl_accent</item>
+        <item name="android:windowBackground">#FBF8F1</item>
+        <item name="android:windowFullscreen">false</item>
+    </style>
+</resources>
