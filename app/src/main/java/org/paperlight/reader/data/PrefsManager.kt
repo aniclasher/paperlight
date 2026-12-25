@@ -3,6 +3,7 @@ package org.paperlight.reader.data
 import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONObject
 
 class PrefsManager(context: Context) {
 
@@ -145,6 +146,58 @@ class PrefsManager(context: Context) {
         get() = sp.getBoolean(KEY_CBZ_RTL_MODE, false)
         set(v) = sp.edit().putBoolean(KEY_CBZ_RTL_MODE, v).apply()
 
+    // --- UI & Layout Customizations ---
+
+    /** 0 = Auto (3 on phones, 4-5 on tablets), or explicit 2, 3, 4 columns. */
+    var gridColumns: Int
+        get() = sp.getInt(KEY_GRID_COLUMNS, 0).coerceIn(0, 4)
+        set(v) = sp.edit().putInt(KEY_GRID_COLUMNS, v.coerceIn(0, 4)).apply()
+
+    /** 0 = Compact, 1 = Standard, 2 = Spacious. */
+    var cardDensity: Int
+        get() = sp.getInt(KEY_CARD_DENSITY, 1).coerceIn(0, 2)
+        set(v) = sp.edit().putInt(KEY_CARD_DENSITY, v.coerceIn(0, 2)).apply()
+
+    /** 0 = Bottom (default), 1 = Top (below header). */
+    var navBarPosition: Int
+        get() = sp.getInt(KEY_NAV_BAR_POS, 0).coerceIn(0, 1)
+        set(v) = sp.edit().putInt(KEY_NAV_BAR_POS, v.coerceIn(0, 1)).apply()
+
+    /** 0 = Bottom Right FAB (default), 1 = Bottom Left FAB, 2 = Top Bar Icon. */
+    var fabPosition: Int
+        get() = sp.getInt(KEY_FAB_POS, 0).coerceIn(0, 2)
+        set(v) = sp.edit().putInt(KEY_FAB_POS, v.coerceIn(0, 2)).apply()
+
+    /** 0 = Bottom (default), 1 = Top. */
+    var statusStripPosition: Int
+        get() = sp.getInt(KEY_STATUS_STRIP_POS, 0).coerceIn(0, 1)
+        set(v) = sp.edit().putInt(KEY_STATUS_STRIP_POS, v.coerceIn(0, 1)).apply()
+
+    /** 0 = Standard (L=Prev, R=Next), 1 = Inverted (L=Next, R=Prev), 2 = One-Handed (Both edges = Next). */
+    var tapZoneMode: Int
+        get() = sp.getInt(KEY_TAP_ZONE_MODE, 0).coerceIn(0, 2)
+        set(v) = sp.edit().putInt(KEY_TAP_ZONE_MODE, v.coerceIn(0, 2)).apply()
+
+    var showContinueReadingCard: Boolean
+        get() = sp.getBoolean(KEY_SHOW_HERO_CARD, true)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_HERO_CARD, v).apply()
+
+    var showGridAuthor: Boolean
+        get() = sp.getBoolean(KEY_SHOW_GRID_AUTHOR, true)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_GRID_AUTHOR, v).apply()
+
+    var showCoverProgressBadge: Boolean
+        get() = sp.getBoolean(KEY_SHOW_COVER_PROGRESS, true)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_COVER_PROGRESS, v).apply()
+
+    var showCoverFormatBadge: Boolean
+        get() = sp.getBoolean(KEY_SHOW_COVER_FORMAT, false)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_COVER_FORMAT, v).apply()
+
+    var showHeaderSubtitle: Boolean
+        get() = sp.getBoolean(KEY_SHOW_HEADER_SUBTITLE, true)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_HEADER_SUBTITLE, v).apply()
+
     var libraryGridView: Boolean
         get() = sp.getBoolean(KEY_LIBRARY_GRID, true)
         set(v) = sp.edit().putBoolean(KEY_LIBRARY_GRID, v).apply()
@@ -224,6 +277,100 @@ class PrefsManager(context: Context) {
         return if (night) preferredDarkTheme else preferredLightTheme
     }
 
+    /** Fingerprint of UI layout prefs so MainActivity knows when to rebuild layout on resume. */
+    fun uiLayoutFingerprint(context: Context): String =
+        "${effectiveTheme(context).ordinal}|$showHistoryTab|$gridColumns|$cardDensity|$navBarPosition|$fabPosition|$showContinueReadingCard|$showGridAuthor|$showCoverProgressBadge|$showCoverFormatBadge|$showHeaderSubtitle|$lowRamMode|${engineMode.ordinal}"
+
+    fun exportToJson(): JSONObject = JSONObject().apply {
+        put(KEY_ENGINE_MODE, engineMode.ordinal)
+        put(KEY_LOW_RAM_MODE, lowRamMode)
+        put(KEY_THEME, theme.ordinal)
+        put(KEY_FOLLOW_SYSTEM_DARK, followSystemDark)
+        put(KEY_PREFERRED_DARK, preferredDarkTheme.ordinal)
+        put(KEY_PREFERRED_LIGHT, preferredLightTheme.ordinal)
+        put(KEY_FONT_FAMILY, fontFamily.ordinal)
+        put(KEY_FONT_SIZE_SP, fontSizeSp.toDouble())
+        put(KEY_LINE_SPACING, lineSpacingMult.toDouble())
+        put(KEY_MARGIN_H, marginHorizontalDp)
+        put(KEY_MARGIN_V, marginVerticalDp)
+        put(KEY_PARA_SPACING, paragraphSpacingDp)
+        put(KEY_FIRST_INDENT, firstLineIndent)
+        put(KEY_JUSTIFY, justifyText)
+        put(KEY_BOLD_TEXT, boldText)
+        put(KEY_CONTINUOUS_SCROLL, continuousScroll)
+        put(KEY_PAGE_TURN_MODE, pageTurnMode.ordinal)
+        put(KEY_VOLUME_KEYS, volumeKeysTurnPages)
+        put(KEY_KEEP_SCREEN_ON, keepScreenOn)
+        put(KEY_IMMERSIVE_FULLSCREEN, immersiveFullscreen)
+        put(KEY_SHOW_STATUS_STRIP, showStatusStrip)
+        put(KEY_SHOW_PROGRESS_BAR, showProgressBar)
+        put(KEY_SHOW_TIME_REMAINING, showTimeRemaining)
+        put(KEY_SHOW_CLOCK, showClock)
+        put(KEY_SHOW_BATTERY, showBattery)
+        put(KEY_AUTO_SCROLL_SPEED, autoScrollSpeedPxPerSec)
+        put(KEY_TTS_SPEED, ttsSpeed.toDouble())
+        put(KEY_CBZ_RTL_MODE, cbzRtlMode)
+        put(KEY_GRID_COLUMNS, gridColumns)
+        put(KEY_CARD_DENSITY, cardDensity)
+        put(KEY_NAV_BAR_POS, navBarPosition)
+        put(KEY_FAB_POS, fabPosition)
+        put(KEY_STATUS_STRIP_POS, statusStripPosition)
+        put(KEY_TAP_ZONE_MODE, tapZoneMode)
+        put(KEY_SHOW_HERO_CARD, showContinueReadingCard)
+        put(KEY_SHOW_GRID_AUTHOR, showGridAuthor)
+        put(KEY_SHOW_COVER_PROGRESS, showCoverProgressBadge)
+        put(KEY_SHOW_COVER_FORMAT, showCoverFormatBadge)
+        put(KEY_SHOW_HEADER_SUBTITLE, showHeaderSubtitle)
+        put(KEY_LIBRARY_GRID, libraryGridView)
+        put(KEY_SORT_ORDER, sortOrder.ordinal)
+        put(KEY_SHOW_HISTORY_TAB, showHistoryTab)
+    }
+
+    fun importFromJson(obj: JSONObject) {
+        if (obj.has(KEY_ENGINE_MODE)) engineMode = EngineMode.fromOrdinal(obj.optInt(KEY_ENGINE_MODE, EngineMode.RICH.ordinal))
+        if (obj.has(KEY_LOW_RAM_MODE)) lowRamMode = obj.optBoolean(KEY_LOW_RAM_MODE, lowRamMode)
+        if (obj.has(KEY_THEME)) theme = ReadingTheme.fromOrdinal(obj.optInt(KEY_THEME, ReadingTheme.PAPER.ordinal))
+        if (obj.has(KEY_FOLLOW_SYSTEM_DARK)) followSystemDark = obj.optBoolean(KEY_FOLLOW_SYSTEM_DARK, false)
+        if (obj.has(KEY_PREFERRED_DARK)) preferredDarkTheme = ReadingTheme.fromOrdinal(obj.optInt(KEY_PREFERRED_DARK, ReadingTheme.SLATE_DARK.ordinal))
+        if (obj.has(KEY_PREFERRED_LIGHT)) preferredLightTheme = ReadingTheme.fromOrdinal(obj.optInt(KEY_PREFERRED_LIGHT, ReadingTheme.PAPER.ordinal))
+        if (obj.has(KEY_FONT_FAMILY)) fontFamily = FontFamilyOption.fromOrdinal(obj.optInt(KEY_FONT_FAMILY, FontFamilyOption.SERIF.ordinal))
+        if (obj.has(KEY_FONT_SIZE_SP)) fontSizeSp = obj.optDouble(KEY_FONT_SIZE_SP, 18.5).toFloat()
+        if (obj.has(KEY_LINE_SPACING)) lineSpacingMult = obj.optDouble(KEY_LINE_SPACING, 1.48).toFloat()
+        if (obj.has(KEY_MARGIN_H)) marginHorizontalDp = obj.optInt(KEY_MARGIN_H, 22)
+        if (obj.has(KEY_MARGIN_V)) marginVerticalDp = obj.optInt(KEY_MARGIN_V, 20)
+        if (obj.has(KEY_PARA_SPACING)) paragraphSpacingDp = obj.optInt(KEY_PARA_SPACING, 10)
+        if (obj.has(KEY_FIRST_INDENT)) firstLineIndent = obj.optBoolean(KEY_FIRST_INDENT, true)
+        if (obj.has(KEY_JUSTIFY)) justifyText = obj.optBoolean(KEY_JUSTIFY, false)
+        if (obj.has(KEY_BOLD_TEXT)) boldText = obj.optBoolean(KEY_BOLD_TEXT, false)
+        if (obj.has(KEY_CONTINUOUS_SCROLL)) continuousScroll = obj.optBoolean(KEY_CONTINUOUS_SCROLL, false)
+        if (obj.has(KEY_PAGE_TURN_MODE)) pageTurnMode = PageTurnMode.fromOrdinal(obj.optInt(KEY_PAGE_TURN_MODE, PageTurnMode.SLIDE.ordinal))
+        if (obj.has(KEY_VOLUME_KEYS)) volumeKeysTurnPages = obj.optBoolean(KEY_VOLUME_KEYS, true)
+        if (obj.has(KEY_KEEP_SCREEN_ON)) keepScreenOn = obj.optBoolean(KEY_KEEP_SCREEN_ON, true)
+        if (obj.has(KEY_IMMERSIVE_FULLSCREEN)) immersiveFullscreen = obj.optBoolean(KEY_IMMERSIVE_FULLSCREEN, false)
+        if (obj.has(KEY_SHOW_STATUS_STRIP)) showStatusStrip = obj.optBoolean(KEY_SHOW_STATUS_STRIP, true)
+        if (obj.has(KEY_SHOW_PROGRESS_BAR)) showProgressBar = obj.optBoolean(KEY_SHOW_PROGRESS_BAR, true)
+        if (obj.has(KEY_SHOW_TIME_REMAINING)) showTimeRemaining = obj.optBoolean(KEY_SHOW_TIME_REMAINING, true)
+        if (obj.has(KEY_SHOW_CLOCK)) showClock = obj.optBoolean(KEY_SHOW_CLOCK, true)
+        if (obj.has(KEY_SHOW_BATTERY)) showBattery = obj.optBoolean(KEY_SHOW_BATTERY, true)
+        if (obj.has(KEY_AUTO_SCROLL_SPEED)) autoScrollSpeedPxPerSec = obj.optInt(KEY_AUTO_SCROLL_SPEED, 48)
+        if (obj.has(KEY_TTS_SPEED)) ttsSpeed = obj.optDouble(KEY_TTS_SPEED, 1.0).toFloat()
+        if (obj.has(KEY_CBZ_RTL_MODE)) cbzRtlMode = obj.optBoolean(KEY_CBZ_RTL_MODE, false)
+        if (obj.has(KEY_GRID_COLUMNS)) gridColumns = obj.optInt(KEY_GRID_COLUMNS, 0)
+        if (obj.has(KEY_CARD_DENSITY)) cardDensity = obj.optInt(KEY_CARD_DENSITY, 1)
+        if (obj.has(KEY_NAV_BAR_POS)) navBarPosition = obj.optInt(KEY_NAV_BAR_POS, 0)
+        if (obj.has(KEY_FAB_POS)) fabPosition = obj.optInt(KEY_FAB_POS, 0)
+        if (obj.has(KEY_STATUS_STRIP_POS)) statusStripPosition = obj.optInt(KEY_STATUS_STRIP_POS, 0)
+        if (obj.has(KEY_TAP_ZONE_MODE)) tapZoneMode = obj.optInt(KEY_TAP_ZONE_MODE, 0)
+        if (obj.has(KEY_SHOW_HERO_CARD)) showContinueReadingCard = obj.optBoolean(KEY_SHOW_HERO_CARD, true)
+        if (obj.has(KEY_SHOW_GRID_AUTHOR)) showGridAuthor = obj.optBoolean(KEY_SHOW_GRID_AUTHOR, true)
+        if (obj.has(KEY_SHOW_COVER_PROGRESS)) showCoverProgressBadge = obj.optBoolean(KEY_SHOW_COVER_PROGRESS, true)
+        if (obj.has(KEY_SHOW_COVER_FORMAT)) showCoverFormatBadge = obj.optBoolean(KEY_SHOW_COVER_FORMAT, false)
+        if (obj.has(KEY_SHOW_HEADER_SUBTITLE)) showHeaderSubtitle = obj.optBoolean(KEY_SHOW_HEADER_SUBTITLE, true)
+        if (obj.has(KEY_LIBRARY_GRID)) libraryGridView = obj.optBoolean(KEY_LIBRARY_GRID, true)
+        if (obj.has(KEY_SORT_ORDER)) sortOrder = SortOrder.fromOrdinal(obj.optInt(KEY_SORT_ORDER, SortOrder.RECENT.ordinal))
+        if (obj.has(KEY_SHOW_HISTORY_TAB)) showHistoryTab = obj.optBoolean(KEY_SHOW_HISTORY_TAB, true)
+    }
+
     companion object {
         private const val KEY_INIT_DONE = "init_done"
         private const val KEY_ENGINE_MIGRATED_V2 = "engine_migrated_v2"
@@ -256,6 +403,17 @@ class PrefsManager(context: Context) {
         private const val KEY_AUTO_SCROLL_SPEED = "auto_scroll_speed"
         private const val KEY_TTS_SPEED = "tts_speed"
         private const val KEY_CBZ_RTL_MODE = "cbz_rtl_mode"
+        private const val KEY_GRID_COLUMNS = "grid_columns"
+        private const val KEY_CARD_DENSITY = "card_density"
+        private const val KEY_NAV_BAR_POS = "nav_bar_pos"
+        private const val KEY_FAB_POS = "fab_pos"
+        private const val KEY_STATUS_STRIP_POS = "status_strip_pos"
+        private const val KEY_TAP_ZONE_MODE = "tap_zone_mode"
+        private const val KEY_SHOW_HERO_CARD = "show_hero_card"
+        private const val KEY_SHOW_GRID_AUTHOR = "show_grid_author"
+        private const val KEY_SHOW_COVER_PROGRESS = "show_cover_progress"
+        private const val KEY_SHOW_COVER_FORMAT = "show_cover_format"
+        private const val KEY_SHOW_HEADER_SUBTITLE = "show_header_subtitle"
         private const val KEY_LIBRARY_GRID = "library_grid"
         private const val KEY_SORT_ORDER = "sort_order"
         private const val KEY_BRIGHTNESS = "brightness"

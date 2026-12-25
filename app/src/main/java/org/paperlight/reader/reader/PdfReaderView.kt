@@ -26,17 +26,19 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
- * High-speed native Android PdfRenderer viewer with zero bundled native library overhead.
+ * Ultra-fast native Android PdfRenderer viewer with zero bundled native library overhead.
  *
- * Optimizations:
- * 1. Dedicated single-thread background executor for all PdfRenderer calls (zero UI-thread freezes).
- * 2. Smart adjacent page cache (prev/current/next; 1-page in Low-RAM mode) + automatic background prefetch.
- * 3. Smooth page turn transitions, pinch & double-tap zoom, pan, dark-mode filter, and left-edge brightness drag.
+ * v1.2.0 Speed Optimizations:
+ * 1. Direct ParcelFileDescriptor streaming via ContentResolver — ZERO file copying for SAF PDFs!
+ * 2. Fast 1.0x first-paint rendering (capped at 1440px in ARGB_8888, required by Android PdfRenderer).
+ * 3. On-demand 1.75x high-res sharpening when the user zooms in (scale > 1.35f).
+ * 4. Deferred adjacent-page prefetch (80ms delay) so the first page paints immediately with zero contention.
+ * 5. Customizable tap zones (Standard / Inverted / One-Handed) + dark-mode filter + brightness drag.
  */
 class PdfReaderView(
     context: Context,
     private val prefs: PrefsManager,
-    private val file: File
+    private val file: File? = null
 ) : View(context) {
 
     var onCenterTap: (() -> Unit)? = null
@@ -61,6 +63,7 @@ class PdfReaderView(
 
     private var currentPage = 0
     private var renderedPage = -1
+    private var currentBitmapHighRes = false
 
     private var scale = 1f
     private var offsetX = 0f
@@ -71,6 +74,8 @@ class PdfReaderView(
     private var isDraggingBrightness = false
     private val dst = RectF()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    private var pendingPrefetchRunnable: Runnable? = null
 
     private fun dp(v: Float): Float = v * resources.displayMetrics.density
 
@@ -87,6 +92,12 @@ class PdfReaderView(
             invalidate()
             return true
         }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            if (scale > 1.35f && !currentBitmapHighRes && !prefs.lowRamMode) {
+                requestHighResUpgrade(currentPage)
+            }
+        }
     })
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -101,6 +112,9 @@ class PdfReaderView(
                 offsetX = (width * 0.5f - e.x) * (scale - 1f)
                 offsetY = (height * 0.5f - e.y) * (scale - 1f)
                 clampPan()
+                if (!currentBitmapHighRes && !prefs.lowRamMode) {
+                    requestHighResUpgrade(currentPage)
+                }
             }
             invalidate()
             return true
@@ -109,10 +123,21 @@ class PdfReaderView(
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (isDraggingBrightness) return true
             val frac = e.x / width.coerceAtLeast(1)
-            when {
-                frac < 0.28f -> prevPage()
-                frac > 0.72f -> nextPage()
-                else -> onCenterTap?.invoke()
+            when (prefs.tapZoneMode) {
+                1 -> when {
+                    frac < 0.28f -> nextPage()
+                    frac > 0.72f -> prevPage()
+                    else -> onCenterTap?.invoke()
+                }
+                2 -> when {
+                    frac < 0.30f || frac > 0.70f -> nextPage()
+                    else -> onCenterTap?.invoke()
+                }
+                else -> when {
+                    frac < 0.28f -> prevPage()
+                    frac > 0.72f -> nextPage()
+                    else -> onCenterTap?.invoke()
+                }
             }
             return true
         }
@@ -149,12 +174,39 @@ class PdfReaderView(
         offsetY = offsetY.coerceIn(-maxY, maxY)
     }
 
+    /** Zero-copy open directly from a ContentResolver or local ParcelFileDescriptor. */
+    fun openDescriptor(fd: ParcelFileDescriptor, initialPage: Int) {
+        applyThemeFilter()
+        renderExecutor.execute {
+            if (released.get()) {
+                try { fd.close() } catch (_: Throwable) {}
+                return@execute
+            }
+            try {
+                val r = PdfRenderer(fd)
+                pfd = fd
+                renderer = r
+                totalPages = r.pageCount.coerceAtLeast(1)
+                val safeInit = initialPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                post {
+                    if (released.get()) return@post
+                    currentPage = safeInit
+                    requestPageRender(safeInit, direction = 0)
+                }
+            } catch (_: Throwable) {
+                try { fd.close() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    /** Legacy File-based open (kept for compatibility). */
     fun open(initialPage: Int) {
+        val targetFile = file ?: return
         applyThemeFilter()
         renderExecutor.execute {
             if (released.get()) return@execute
             try {
-                val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val fd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
                 val r = PdfRenderer(fd)
                 pfd = fd
                 renderer = r
@@ -193,6 +245,7 @@ class PdfReaderView(
         if (safe == currentPage && renderedPage == safe) return
         val dir = if (safe > currentPage) 1 else -1
         currentPage = safe
+        currentBitmapHighRes = false
         scale = 1f
         offsetX = 0f
         offsetY = 0f
@@ -238,12 +291,13 @@ class PdfReaderView(
         val vw = width
         val vh = height
         if (vw <= 0 || vh <= 0 || released.get()) return
+        pendingPrefetchRunnable?.let { removeCallbacks(it) }
         val gen = renderGen.incrementAndGet()
         val lowRam = prefs.lowRamMode
 
         renderExecutor.execute {
             if (released.get() || renderGen.get() != gen) return@execute
-            val bmp = renderOrGetCached(pageIdx, vw, vh, lowRam) ?: return@execute
+            val bmp = renderOrGetCached(pageIdx, vw, lowRam, highRes = false) ?: return@execute
             if (released.get() || renderGen.get() != gen) return@execute
 
             post {
@@ -251,6 +305,7 @@ class PdfReaderView(
                 val old = currentBitmap
                 currentBitmap = bmp
                 renderedPage = pageIdx
+                currentBitmapHighRes = false
                 if (direction != 0 && old != null && !old.isRecycled && old !== bmp && !lowRam && prefs.pageTurnMode != PageTurnMode.INSTANT) {
                     startTransition(old, direction)
                 } else {
@@ -259,43 +314,98 @@ class PdfReaderView(
                     invalidate()
                 }
                 onPageChanged?.invoke(pageIdx, pageCount)
-            }
 
-            // Prefetch adjacent pages in background when not in Low-RAM mode
-            if (!lowRam && !released.get() && renderGen.get() == gen) {
-                if (pageIdx + 1 < totalPages) renderOrGetCached(pageIdx + 1, vw, vh, false)
-                if (renderGen.get() == gen && pageIdx - 1 >= 0) renderOrGetCached(pageIdx - 1, vw, vh, false)
+                // Defer background prefetch slightly so first-page paint & animations stay silky smooth
+                if (!lowRam && !released.get()) {
+                    val prefetch = Runnable {
+                        if (released.get() || renderGen.get() != gen) return@Runnable
+                        renderExecutor.execute {
+                            if (released.get() || renderGen.get() != gen) return@execute
+                            if (pageIdx + 1 < totalPages) renderOrGetCached(pageIdx + 1, vw, false, highRes = false)
+                            if (renderGen.get() == gen && pageIdx - 1 >= 0) renderOrGetCached(pageIdx - 1, vw, false, highRes = false)
+                        }
+                    }
+                    pendingPrefetchRunnable = prefetch
+                    postDelayed(prefetch, 80L)
+                }
             }
         }
     }
 
-    private fun renderOrGetCached(pageIdx: Int, viewW: Int, viewH: Int, lowRam: Boolean): Bitmap? {
-        val cached = pageCache[pageIdx]
-        if (cached != null && !cached.isRecycled) return cached
+    /** Upgrades the currently displayed page to sharper 1.75x resolution when zoomed in. */
+    private fun requestHighResUpgrade(pageIdx: Int) {
+        val vw = width
+        if (vw <= 0 || released.get()) return
+        val gen = renderGen.get()
+        renderExecutor.execute {
+            if (released.get() || renderGen.get() != gen) return@execute
+            val hiBmp = renderSinglePage(pageIdx, vw, highRes = true) ?: return@execute
+            if (released.get() || renderGen.get() != gen) {
+                hiBmp.recycle()
+                return@execute
+            }
+            post {
+                if (released.get() || renderGen.get() != gen || currentPage != pageIdx) {
+                    hiBmp.recycle()
+                    return@post
+                }
+                synchronized(drawLock) {
+                    val oldCached = pageCache.put(pageIdx, hiBmp)
+                    currentBitmap = hiBmp
+                    currentBitmapHighRes = true
+                    if (oldCached != null && oldCached !== hiBmp && oldCached !== prevBitmap && !oldCached.isRecycled) {
+                        oldCached.recycle()
+                    }
+                }
+                invalidate()
+            }
+        }
+    }
+
+    private fun renderOrGetCached(pageIdx: Int, viewW: Int, lowRam: Boolean, highRes: Boolean): Bitmap? {
+        if (!highRes) {
+            val cached = pageCache[pageIdx]
+            if (cached != null && !cached.isRecycled) return cached
+        }
+        val bmp = renderSinglePage(pageIdx, viewW, highRes) ?: return null
+        val maxEntries = if (lowRam) 1 else 3
+        synchronized(drawLock) {
+            val replaced = pageCache.put(pageIdx, bmp)
+            if (replaced != null && replaced !== bmp && replaced !== currentBitmap && replaced !== prevBitmap && !replaced.isRecycled) {
+                replaced.recycle()
+            }
+            val it = pageCache.entries.iterator()
+            while (pageCache.size > maxEntries && it.hasNext()) {
+                val eldest = it.next()
+                if (eldest.key != pageIdx && eldest.value !== currentBitmap && eldest.value !== prevBitmap) {
+                    if (!eldest.value.isRecycled) eldest.value.recycle()
+                    it.remove()
+                }
+            }
+        }
+        return bmp
+    }
+
+    private fun renderSinglePage(pageIdx: Int, viewW: Int, highRes: Boolean): Bitmap? {
         val r = renderer ?: return null
         if (pageIdx !in 0 until r.pageCount) return null
         return try {
             val page = r.openPage(pageIdx)
-            val targetW = (if (lowRam) viewW else (viewW * 1.35f).toInt()).coerceIn(240, 1920)
+            val targetW = if (highRes) {
+                (viewW * 1.75f).toInt().coerceIn(360, 2160)
+            } else {
+                // Fast 1.0x display width (capped at 1440px) cuts render time by ~50% while staying crisp
+                viewW.coerceIn(240, 1440)
+            }
             val aspect = page.height.toFloat() / page.width.coerceAtLeast(1)
-            val targetH = (targetW * aspect).toInt().coerceIn(240, 2800)
-            val cfg = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-            val bmp = Bitmap.createBitmap(targetW, targetH, cfg)
-            bmp.eraseColor(Color.WHITE)
-            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            page.close()
-
-            val maxEntries = if (lowRam) 1 else 3
-            pageCache[pageIdx] = bmp
-            val it = pageCache.entries.iterator()
-            synchronized(drawLock) {
-                while (pageCache.size > maxEntries && it.hasNext()) {
-                    val eldest = it.next()
-                    if (eldest.key != pageIdx && eldest.value !== currentBitmap && eldest.value !== prevBitmap) {
-                        if (!eldest.value.isRecycled) eldest.value.recycle()
-                        it.remove()
-                    }
-                }
+            val targetH = (targetW * aspect).toInt().coerceIn(240, if (highRes) 3200 else 2200)
+            // Android's PdfRenderer.Page.render() strictly requires ARGB_8888 (RGB_565 throws IllegalArgumentException).
+            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            try {
+                bmp.eraseColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            } finally {
+                page.close()
             }
             bmp
         } catch (_: Throwable) {
@@ -390,6 +500,7 @@ class PdfReaderView(
 
     fun release() {
         if (!released.compareAndSet(false, true)) return
+        pendingPrefetchRunnable?.let { removeCallbacks(it) }
         renderGen.incrementAndGet()
         pageAnimator?.cancel()
         synchronized(drawLock) {

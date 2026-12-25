@@ -63,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var contentContainer: LinearLayout
     private lateinit var viewToggleBtn: ImageView
     private lateinit var sortBtn: ImageView
+    private var topAddBtn: ImageView? = null
     private lateinit var fab: LinearLayout
     private lateinit var bottomNav: LinearLayout
     private lateinit var loadingOverlay: FrameLayout
@@ -71,8 +72,7 @@ class MainActivity : Activity() {
     private var activeTab = NavTab.LIBRARY
     private var currentQuery = ""
     private val searchDebounce = Runnable { refreshCurrentTab() }
-    private var lastAppliedThemeOrdinal = -1
-    private var lastHistoryTabSetting = true
+    private var lastLayoutFingerprint = ""
     private var pendingFolderTargetLibId: Long? = null
     private var pendingFolderCreateNew = false
     private var pendingImportFilter: ImportFilter = ImportFilter()
@@ -94,7 +94,8 @@ class MainActivity : Activity() {
         if (!historySetting && activeTab == NavTab.HISTORY) {
             activeTab = NavTab.LIBRARY
         }
-        if (lastAppliedThemeOrdinal != app.prefs.effectiveTheme(this).ordinal || lastHistoryTabSetting != historySetting) {
+        val fp = app.prefs.uiLayoutFingerprint(this)
+        if (lastLayoutFingerprint != fp) {
             buildUi()
         }
         refreshCurrentTab()
@@ -102,8 +103,7 @@ class MainActivity : Activity() {
 
     private fun buildUi() {
         val theme = app.prefs.effectiveTheme(this)
-        lastAppliedThemeOrdinal = theme.ordinal
-        lastHistoryTabSetting = app.prefs.showHistoryTab
+        lastLayoutFingerprint = app.prefs.uiLayoutFingerprint(this)
         UiUtils.applySystemBars(this, theme)
 
         val pad = UiUtils.dp(this, 18f)
@@ -137,6 +137,7 @@ class MainActivity : Activity() {
             text = "$modeLabel · Offline · Zero Ads"
             textSize = 11.5f
             setTextColor(theme.muted)
+            visibility = if (app.prefs.showHeaderSubtitle) View.VISIBLE else View.GONE
         }
         titleStack.addView(headerSubtitle)
         topBar.addView(titleStack)
@@ -175,11 +176,39 @@ class MainActivity : Activity() {
             viewToggleBtn.setImageResource(if (app.prefs.libraryGridView) R.drawable.ic_list else R.drawable.ic_grid)
             refreshCurrentTab()
         }
+        viewToggleBtn.setOnLongClickListener {
+            showQuickLayoutDialog()
+            true
+        }
         topBar.addView(viewToggleBtn)
+        if (app.prefs.fabPosition == 2) {
+            val addBtn = UiUtils.iconButton(this, R.drawable.ic_add, theme.accent, 38f) {
+                showAddMenu()
+            }
+            topAddBtn = addBtn
+            topBar.addView(addBtn)
+        } else {
+            topAddBtn = null
+        }
         topBar.addView(UiUtils.iconButton(this, R.drawable.ic_settings, theme.text, 38f) {
             startActivity(Intent(this, SettingsActivity::class.java))
         })
         mainCol.addView(topBar)
+
+        val navAtTop = app.prefs.navBarPosition == 1
+        bottomNav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(theme.surface)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@MainActivity, if (navAtTop) 50f else 58f))
+        }
+        if (navAtTop) {
+            mainCol.addView(bottomNav)
+            mainCol.addView(View(this).apply {
+                setBackgroundColor(theme.divider)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@MainActivity, 1f))
+            })
+        }
 
         // Collapsible Search Bar
         searchBar = LinearLayout(this).apply {
@@ -236,9 +265,11 @@ class MainActivity : Activity() {
             isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
+        val fabPos = app.prefs.fabPosition
+        val bottomPadDp = if (fabPos == 2) 24f else 84f
         val bodyColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, UiUtils.dp(this@MainActivity, 2f), pad, UiUtils.dp(this@MainActivity, 84f))
+            setPadding(pad, UiUtils.dp(this@MainActivity, 2f), pad, UiUtils.dp(this@MainActivity, bottomPadDp))
         }
         heroContainer = FrameLayout(this)
         contentContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -247,22 +278,18 @@ class MainActivity : Activity() {
         scroll.addView(bodyColumn)
         mainCol.addView(scroll)
 
-        // Divider + Bottom Navigation Bar (Library | Favorites | [History])
-        mainCol.addView(View(this).apply {
-            setBackgroundColor(theme.divider)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@MainActivity, 1f))
-        })
-        bottomNav = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(theme.surface)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@MainActivity, 58f))
+        // Divider + Bottom Navigation Bar when positioned at bottom
+        if (!navAtTop) {
+            mainCol.addView(View(this).apply {
+                setBackgroundColor(theme.divider)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@MainActivity, 1f))
+            })
+            mainCol.addView(bottomNav)
         }
-        mainCol.addView(bottomNav)
 
         root.addView(mainCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // Floating Action Button (+ Add)
+        // Floating Action Button (+ Add) — supports Bottom-Right, Bottom-Left, or Top-Bar mode
         fab = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -286,11 +313,16 @@ class MainActivity : Activity() {
             textSize = 14f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         })
+        val fabBottomMargin = UiUtils.dp(this, if (navAtTop) 20f else 72f)
         root.addView(
             fab,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
-                setMargins(0, 0, pad, UiUtils.dp(this@MainActivity, 72f))
+                gravity = if (fabPos == 1) (Gravity.BOTTOM or Gravity.START) else (Gravity.BOTTOM or Gravity.END)
+                if (fabPos == 1) {
+                    setMargins(pad, 0, 0, fabBottomMargin)
+                } else {
+                    setMargins(0, 0, pad, fabBottomMargin)
+                }
             }
         )
 
@@ -462,12 +494,14 @@ class MainActivity : Activity() {
         contentContainer.removeAllViews()
         val theme = app.prefs.effectiveTheme(this)
 
+        val useTopAdd = app.prefs.fabPosition == 2
         when (activeTab) {
             NavTab.LIBRARY -> {
                 libraryChipsScroll.visibility = View.VISIBLE
                 sortBtn.visibility = View.VISIBLE
                 viewToggleBtn.visibility = View.VISIBLE
-                fab.visibility = View.VISIBLE
+                fab.visibility = if (useTopAdd) View.GONE else View.VISIBLE
+                topAddBtn?.visibility = if (useTopAdd) View.VISIBLE else View.GONE
                 renderLibraryChips()
                 renderLibraryTab(theme)
             }
@@ -476,6 +510,7 @@ class MainActivity : Activity() {
                 sortBtn.visibility = View.VISIBLE
                 viewToggleBtn.visibility = View.VISIBLE
                 fab.visibility = View.GONE
+                topAddBtn?.visibility = View.GONE
                 renderFavoritesTab(theme)
             }
             NavTab.HISTORY -> {
@@ -483,6 +518,7 @@ class MainActivity : Activity() {
                 sortBtn.visibility = View.GONE
                 viewToggleBtn.visibility = View.GONE
                 fab.visibility = View.GONE
+                topAddBtn?.visibility = View.GONE
                 renderHistoryTab(theme)
             }
         }
@@ -498,7 +534,7 @@ class MainActivity : Activity() {
             return
         }
 
-        val recent = if (currentQuery.isEmpty()) app.db.getMostRecentBook(libId) else null
+        val recent = if (currentQuery.isEmpty() && app.prefs.showContinueReadingCard) app.db.getMostRecentBook(libId) else null
         if (recent != null) {
             heroContainer.addView(buildHeroCard(recent, theme))
         }
@@ -888,19 +924,56 @@ class MainActivity : Activity() {
         return card
     }
 
+    private fun resolveGridColumns(): Int {
+        val pref = app.prefs.gridColumns
+        if (pref in 2..4) return pref
+        return if (resources.configuration.smallestScreenWidthDp >= 600) 4 else 3
+    }
+
     private fun renderGrid(books: List<Book>, theme: org.paperlight.reader.data.ReadingTheme) {
-        val cols = 3
-        val gap = UiUtils.dp(this, 10f)
+        val cols = resolveGridColumns()
+        val densityMode = app.prefs.cardDensity
+        val gapDp = when (densityMode) {
+            0 -> 7f
+            2 -> 14f
+            else -> 10f
+        }
+        val rowMarginDp = when (densityMode) {
+            0 -> 10f
+            2 -> 20f
+            else -> 16f
+        }
+        val aspect = when (densityMode) {
+            0 -> 1.40f
+            2 -> 1.50f
+            else -> 1.46f
+        }
+        val titleSp = when {
+            cols >= 4 && densityMode == 0 -> 11f
+            densityMode == 0 -> 11.5f
+            densityMode == 2 -> 13.5f
+            else -> 12.5f
+        }
+        val authorSp = when (densityMode) {
+            0 -> 9.5f
+            2 -> 11f
+            else -> 10.5f
+        }
+
+        val gap = UiUtils.dp(this, gapDp)
         val screenW = resources.displayMetrics.widthPixels - UiUtils.dp(this, 36f)
         val cellW = (screenW - gap * (cols - 1)) / cols
-        val coverH = (cellW * 1.46f).toInt()
+        val coverH = (cellW * aspect).toInt()
+        val showProgress = app.prefs.showCoverProgressBadge
+        val showFormat = app.prefs.showCoverFormatBadge
+        val showAuthor = app.prefs.showGridAuthor
 
         var idx = 0
         while (idx < books.size) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = UiUtils.dp(this@MainActivity, 16f)
+                    bottomMargin = UiUtils.dp(this@MainActivity, rowMarginDp)
                 }
             }
             for (c in 0 until cols) {
@@ -925,6 +998,20 @@ class MainActivity : Activity() {
                     createCoverView(book, cellW / resources.displayMetrics.density, coverH / resources.displayMetrics.density),
                     FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, coverH)
                 )
+                if (showFormat) {
+                    val fmtTag = TextView(this).apply {
+                        text = book.format.label
+                        textSize = 8.5f
+                        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        background = UiUtils.roundedBg(Color.argb(185, 20, 20, 20), 5f, this@MainActivity)
+                        setPadding(UiUtils.dp(this@MainActivity, 5f), UiUtils.dp(this@MainActivity, 2f), UiUtils.dp(this@MainActivity, 5f), UiUtils.dp(this@MainActivity, 2f))
+                    }
+                    coverFrame.addView(fmtTag, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        setMargins(UiUtils.dp(this@MainActivity, 5f), UiUtils.dp(this@MainActivity, 5f), 0, 0)
+                    })
+                }
                 if (book.isFavorite) {
                     val heart = ImageView(this).apply {
                         setImageResource(R.drawable.ic_heart)
@@ -938,7 +1025,7 @@ class MainActivity : Activity() {
                     })
                 }
                 val pct = (book.progress * 100).toInt().coerceIn(0, 100)
-                if (pct > 0) {
+                if (showProgress && pct > 0) {
                     val pill = TextView(this).apply {
                         text = if (book.finished) "✓" else "$pct%"
                         textSize = 9.5f
@@ -954,20 +1041,22 @@ class MainActivity : Activity() {
                 item.addView(coverFrame)
                 item.addView(TextView(this).apply {
                     text = book.title
-                    textSize = 12.5f
+                    textSize = titleSp
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     setTextColor(theme.text)
-                    setPadding(0, UiUtils.dp(this@MainActivity, 6f), 0, 0)
+                    setPadding(0, UiUtils.dp(this@MainActivity, if (densityMode == 0) 4f else 6f), 0, 0)
                 })
-                item.addView(TextView(this).apply {
-                    text = book.author
-                    textSize = 10.5f
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setTextColor(theme.muted)
-                })
+                if (showAuthor) {
+                    item.addView(TextView(this).apply {
+                        text = book.author
+                        textSize = authorSp
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setTextColor(theme.muted)
+                    })
+                }
                 row.addView(item)
             }
             contentContainer.addView(row)
@@ -1654,6 +1743,76 @@ class MainActivity : Activity() {
         UiUtils.themedDialog(this, app.prefs.effectiveTheme(this))
             .setTitle(lib.name)
             .setItems(items.toTypedArray()) { _, which -> actions[which].invoke() }
+            .show()
+    }
+
+    private fun showQuickLayoutDialog() {
+        val theme = app.prefs.effectiveTheme(this)
+        val gridLabel = when (app.prefs.gridColumns) {
+            2 -> "2 Columns"
+            3 -> "3 Columns"
+            4 -> "4 Columns"
+            else -> "Auto"
+        }
+        val densityLabel = when (app.prefs.cardDensity) {
+            0 -> "Compact"
+            2 -> "Spacious"
+            else -> "Standard"
+        }
+        val navLabel = if (app.prefs.navBarPosition == 1) "Top" else "Bottom"
+        val fabLabel = when (app.prefs.fabPosition) {
+            1 -> "Bottom Left"
+            2 -> "Top Bar"
+            else -> "Bottom Right"
+        }
+        val items = arrayOf(
+            "Grid Columns: $gridLabel",
+            "Card Density: $densityLabel",
+            "Navigation Bar: $navLabel",
+            "Add (+) Button: $fabLabel",
+            "More UI & Backup Settings…"
+        )
+        UiUtils.themedDialog(this, theme)
+            .setTitle("Customize Layout")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        val opts = arrayOf("Auto (3 Phone / 4 Tablet)", "2 Columns", "3 Columns", "4 Columns")
+                        val vals = intArrayOf(0, 2, 3, 4)
+                        val cur = vals.indexOf(app.prefs.gridColumns).coerceAtLeast(0)
+                        UiUtils.themedDialog(this, theme)
+                            .setTitle("Grid Columns")
+                            .setSingleChoiceItems(opts, cur) { d, i ->
+                                app.prefs.gridColumns = vals[i]
+                                d.dismiss()
+                                buildUi()
+                                refreshCurrentTab()
+                            }.show()
+                    }
+                    1 -> {
+                        val opts = arrayOf("Compact", "Standard", "Spacious")
+                        UiUtils.themedDialog(this, theme)
+                            .setTitle("Card Density")
+                            .setSingleChoiceItems(opts, app.prefs.cardDensity.coerceIn(0, 2)) { d, i ->
+                                app.prefs.cardDensity = i
+                                d.dismiss()
+                                buildUi()
+                                refreshCurrentTab()
+                            }.show()
+                    }
+                    2 -> {
+                        app.prefs.navBarPosition = if (app.prefs.navBarPosition == 1) 0 else 1
+                        buildUi()
+                        refreshCurrentTab()
+                    }
+                    3 -> {
+                        app.prefs.fabPosition = (app.prefs.fabPosition + 1) % 3
+                        buildUi()
+                        refreshCurrentTab()
+                    }
+                    4 -> startActivity(Intent(this, SettingsActivity::class.java))
+                }
+            }
             .show()
     }
 

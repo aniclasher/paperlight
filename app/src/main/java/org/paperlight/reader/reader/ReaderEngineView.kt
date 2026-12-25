@@ -157,10 +157,21 @@ class ReaderEngineView(
             if (isDraggingBrightness || isDraggingPage || isScrollingVertically) return true
             val w = width.coerceAtLeast(1)
             val xFrac = e.x / w
-            when {
-                xFrac < 0.30f -> prevPage()
-                xFrac > 0.70f -> nextPage()
-                else -> listener?.onCenterTap()
+            when (prefs.tapZoneMode) {
+                1 -> when {
+                    xFrac < 0.30f -> nextPage()
+                    xFrac > 0.70f -> prevPage()
+                    else -> listener?.onCenterTap()
+                }
+                2 -> when {
+                    xFrac < 0.30f || xFrac > 0.70f -> nextPage()
+                    else -> listener?.onCenterTap()
+                }
+                else -> when {
+                    xFrac < 0.30f -> prevPage()
+                    xFrac > 0.70f -> nextPage()
+                    else -> listener?.onCenterTap()
+                }
             }
             return true
         }

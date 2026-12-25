@@ -3,6 +3,7 @@ package org.paperlight.reader.data
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import java.io.File
 import java.io.FileOutputStream
@@ -12,12 +13,51 @@ import java.io.FileOutputStream
  * user's entire library into app storage.
  *
  * - Direct local paths: opened in place (0 bytes copied).
+ * - PDFs on content:// URIs: opened directly via ContentResolver.openFileDescriptor (0 bytes copied, instant!).
  * - ExternalStorage SAF URIs: resolved to real filesystem paths when possible (0 bytes copied).
- * - Opaque content:// URIs: streamed into a single reusable cacheDir slot only while reading.
+ * - Opaque content:// URIs (EPUB/CBZ/etc.): streamed into a single reusable cacheDir slot only while reading.
  */
 object BookSource {
 
     fun isContentUri(path: String): Boolean = path.startsWith("content://")
+
+    /**
+     * Opens a zero-copy ParcelFileDescriptor directly for PdfRenderer (works for both local paths
+     * and SAF content:// URIs without copying multi-megabyte PDFs to cache!).
+     */
+    fun openParcelFileDescriptor(context: Context, storedPath: String): ParcelFileDescriptor? {
+        if (!isContentUri(storedPath)) {
+            val direct = File(storedPath)
+            return if (direct.exists() && direct.canRead()) {
+                try {
+                    ParcelFileDescriptor.open(direct, ParcelFileDescriptor.MODE_READ_ONLY)
+                } catch (_: Throwable) {
+                    null
+                }
+            } else null
+        }
+        val uri = Uri.parse(storedPath)
+        // Try direct file first if resolvable
+        tryResolveDirectFile(uri)?.let { f ->
+            try {
+                return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+            } catch (_: Throwable) {
+            }
+        }
+        // Direct SAF ParcelFileDescriptor: ZERO bytes copied!
+        try {
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+            if (pfd != null) return pfd
+        } catch (_: Throwable) {
+        }
+        // Fallback only for exotic providers that don't support seekable FDs
+        val fallback = openAsReadableFile(context, storedPath, BookFormat.PDF) ?: return null
+        return try {
+            ParcelFileDescriptor.open(fallback, ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     /**
      * Tries to convert a SAF/content URI pointing to primary storage or SD card into a real File path
@@ -56,7 +96,7 @@ object BookSource {
     }
 
     /**
-     * Returns a readable File for opening a book in parsers / PdfRenderer / ZipFile.
+     * Returns a readable File for opening a book in parsers / ZipFile.
      * - For direct paths: returns File(path) immediately (0 copies).
      * - For content:// URIs: resolves directly if possible, otherwise streams into a single reusable
      *   cacheDir temp file (replaced automatically when opening another URI book).
@@ -76,7 +116,7 @@ object BookSource {
         return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
+                    val buf = ByteArray(64 * 1024)
                     var read: Int
                     while (input.read(buf).also { read = it } != -1) {
                         output.write(buf, 0, read)

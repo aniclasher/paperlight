@@ -1,9 +1,12 @@
 package org.paperlight.reader.ui
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -14,12 +17,17 @@ import android.widget.Toast
 import org.paperlight.reader.PaperlightApp
 import org.paperlight.reader.R
 import org.paperlight.reader.data.EngineMode
+import org.paperlight.reader.data.LocalBackupManager
 import org.paperlight.reader.data.PageTurnMode
 import org.paperlight.reader.data.ReadingTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class SettingsActivity : Activity() {
 
     private val app by lazy { PaperlightApp.instance }
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var content: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -124,6 +132,143 @@ class SettingsActivity : Activity() {
             swatchGrid.addView(row)
         }
         content.addView(swatchGrid)
+
+        // --- UI & LAYOUT CUSTOMIZATION ---
+        addSectionHeader("UI & LAYOUT CUSTOMIZATION", theme)
+        addSegmentedCard(
+            "Bookshelf Grid Columns",
+            "Choose how many book covers appear per row in grid view (tip: long-press the grid icon on the bookshelf for quick access).",
+            listOf("Auto" to 0, "2" to 2, "3" to 3, "4" to 4),
+            app.prefs.gridColumns,
+            theme
+        ) { chosen ->
+            app.prefs.gridColumns = chosen
+            buildUi()
+        }
+        addSegmentedCard(
+            "Grid Card Density",
+            "Adjust spacing and cover proportions across your bookshelf.",
+            listOf("Compact" to 0, "Standard" to 1, "Spacious" to 2),
+            app.prefs.cardDensity,
+            theme
+        ) { chosen ->
+            app.prefs.cardDensity = chosen
+            buildUi()
+        }
+        addSegmentedCard(
+            "Navigation Bar Position",
+            "Place Library / Favorites / History tabs at the bottom or top of the bookshelf.",
+            listOf("Bottom" to 0, "Top" to 1),
+            app.prefs.navBarPosition,
+            theme
+        ) { chosen ->
+            app.prefs.navBarPosition = chosen
+            buildUi()
+        }
+        addSegmentedCard(
+            "Add (+) Button Position",
+            "Reposition the Add button to the bottom-right, bottom-left, or inside the top bar.",
+            listOf("Right" to 0, "Left" to 1, "Top Bar" to 2),
+            app.prefs.fabPosition,
+            theme
+        ) { chosen ->
+            app.prefs.fabPosition = chosen
+            buildUi()
+        }
+        addSegmentedCard(
+            "Reader Status Strip Position",
+            "Move the chapter, percentage, clock & battery strip to the bottom or top of the reader.",
+            listOf("Bottom" to 0, "Top" to 1),
+            app.prefs.statusStripPosition,
+            theme
+        ) { chosen ->
+            app.prefs.statusStripPosition = chosen
+            buildUi()
+        }
+        addSegmentedCard(
+            "Reader Tap Zones",
+            "Standard (Left=Prev, Right=Next), Inverted (Left=Next, Right=Prev), or One-Handed (Both edges=Next, swipe for Prev).",
+            listOf("Standard" to 0, "Inverted" to 1, "One-Hand" to 2),
+            app.prefs.tapZoneMode,
+            theme
+        ) { chosen ->
+            app.prefs.tapZoneMode = chosen
+            buildUi()
+        }
+        addSwitchCard("Show Continue Reading Card", "Display the large resume card at the top of your library.", app.prefs.showContinueReadingCard, theme) {
+            app.prefs.showContinueReadingCard = it
+        }
+        addSwitchCard("Show Author on Grid Cards", "Display author names under book titles in grid view.", app.prefs.showGridAuthor, theme) {
+            app.prefs.showGridAuthor = it
+        }
+        addSwitchCard("Show Progress Badge on Covers", "Display the reading percentage pill on grid book covers.", app.prefs.showCoverProgressBadge, theme) {
+            app.prefs.showCoverProgressBadge = it
+        }
+        addSwitchCard("Show Format Tag on Covers", "Display EPUB / PDF / CBZ tags in the top-left corner of grid covers.", app.prefs.showCoverFormatBadge, theme) {
+            app.prefs.showCoverFormatBadge = it
+        }
+        addSwitchCard("Show Header Subtitle", "Display the engine/offline status line under the Paperlight title.", app.prefs.showHeaderSubtitle, theme) {
+            app.prefs.showHeaderSubtitle = it
+        }
+
+        // --- LOCAL BACKUP & RESTORE ---
+        addSectionHeader("LOCAL BACKUP & RESTORE", theme)
+        val backupCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiUtils.roundedBg(theme.surface, 14f, this@SettingsActivity, theme.divider, 1f)
+            setPadding(UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 12f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiUtils.dp(this@SettingsActivity, 8f)
+            }
+        }
+        backupCard.addView(TextView(this).apply {
+            text = "Offline Local Backup (.json)"
+            textSize = 14f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.text)
+        })
+        backupCard.addView(TextView(this).apply {
+            text = "Save or restore your libraries, books, reading progress, favorites, bookmarks, reading history, and UI/reader settings to a local JSON file. 100% offline."
+            textSize = 12f
+            setLineSpacing(0f, 1.3f)
+            setTextColor(theme.muted)
+            setPadding(0, UiUtils.dp(this@SettingsActivity, 4f), 0, UiUtils.dp(this@SettingsActivity, 12f))
+        })
+        val backupBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        backupBtnRow.addView(TextView(this).apply {
+            text = "Export Backup"
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = UiUtils.rippleBg(theme.accent, Color.argb(55, 255, 255, 255), 10f, this@SettingsActivity)
+            setPadding(UiUtils.dp(this@SettingsActivity, 12f), UiUtils.dp(this@SettingsActivity, 10f), UiUtils.dp(this@SettingsActivity, 12f), UiUtils.dp(this@SettingsActivity, 10f))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = UiUtils.dp(this@SettingsActivity, 8f)
+            }
+            setOnClickListener { launchExportBackup() }
+        })
+        backupBtnRow.addView(TextView(this).apply {
+            text = "Restore Backup"
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.accent)
+            background = UiUtils.rippleBg(
+                Color.TRANSPARENT,
+                Color.argb(28, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent)),
+                10f,
+                this@SettingsActivity,
+                theme.accent
+            )
+            setPadding(UiUtils.dp(this@SettingsActivity, 12f), UiUtils.dp(this@SettingsActivity, 10f), UiUtils.dp(this@SettingsActivity, 12f), UiUtils.dp(this@SettingsActivity, 10f))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { launchRestoreBackup() }
+        })
+        backupCard.addView(backupBtnRow)
+        content.addView(backupCard)
 
         // --- TEXT ENGINE SECTION ---
         addSectionHeader("TEXT RENDERING ENGINE", theme)
@@ -286,13 +431,13 @@ class SettingsActivity : Activity() {
         addSwitchCard("Show Bottom Progress Bar", "Show a subtle thin reading progress line along the bottom edge.", app.prefs.showProgressBar, theme) {
             app.prefs.showProgressBar = it
         }
-        addSwitchCard("Show Footer Status Strip", "Display chapter name, progress %, reading time, clock & battery.", app.prefs.showStatusStrip, theme) {
+        addSwitchCard("Show Status Strip", "Display chapter name, progress %, reading time, clock & battery.", app.prefs.showStatusStrip, theme) {
             app.prefs.showStatusStrip = it
         }
         addSwitchCard("Show Estimated Reading Time", "Show approximate minutes left in the current chapter.", app.prefs.showTimeRemaining, theme) {
             app.prefs.showTimeRemaining = it
         }
-        addSwitchCard("Show Clock in Reader", "Include current time in the bottom status strip.", app.prefs.showClock, theme) {
+        addSwitchCard("Show Clock in Reader", "Include current time in the status strip.", app.prefs.showClock, theme) {
             app.prefs.showClock = it
         }
         addSwitchCard("Show Battery in Reader", "Include battery percentage in the status strip.", app.prefs.showBattery, theme) {
@@ -328,7 +473,7 @@ class SettingsActivity : Activity() {
             setPadding(UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f))
         }
         aboutCard.addView(TextView(this).apply {
-            text = "Paperlight v1.1.0 · Open Source (MIT)"
+            text = "Paperlight v1.2.0 · Open Source (MIT)"
             textSize = 14f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(theme.text)
@@ -348,6 +493,102 @@ class SettingsActivity : Activity() {
         UiUtils.applySystemBarPadding(root)
     }
 
+    private fun launchExportBackup() {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "paperlight-backup-$stamp.json")
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_EXPORT_BACKUP)
+        } catch (_: Throwable) {
+            Toast.makeText(this, "No document picker available on this device.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchRestoreBackup() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "application/octet-stream"))
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_RESTORE_BACKUP)
+        } catch (_: Throwable) {
+            Toast.makeText(this, "No file picker available on this device.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+
+        when (requestCode) {
+            REQ_EXPORT_BACKUP -> {
+                Toast.makeText(this, "Exporting backup…", Toast.LENGTH_SHORT).show()
+                app.ioExecutor.execute {
+                    try {
+                        val stats = LocalBackupManager.exportToUri(this, uri, app.db, app.prefs)
+                        mainHandler.post {
+                            if (isFinishing || isDestroyed) return@post
+                            UiUtils.themedDialog(this, app.prefs.effectiveTheme(this))
+                                .setTitle("Backup Saved")
+                                .setMessage(
+                                    "Saved locally:\n" +
+                                        "• ${stats.librariesCount} libraries\n" +
+                                        "• ${stats.booksCount} books & reading progress\n" +
+                                        "• ${stats.bookmarksCount} bookmarks\n" +
+                                        "• ${stats.historyCount} history entries\n" +
+                                        "• All UI & reader preferences"
+                                )
+                                .setPositiveButton("OK", null)
+                                .show()
+                        }
+                    } catch (e: Throwable) {
+                        mainHandler.post {
+                            if (isFinishing || isDestroyed) return@post
+                            Toast.makeText(this, "Backup failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            REQ_RESTORE_BACKUP -> {
+                Toast.makeText(this, "Restoring backup…", Toast.LENGTH_SHORT).show()
+                app.ioExecutor.execute {
+                    try {
+                        val stats = LocalBackupManager.restoreFromUri(this, uri, app.db, app.prefs)
+                        mainHandler.post {
+                            if (isFinishing || isDestroyed) return@post
+                            buildUi()
+                            UiUtils.themedDialog(this, app.prefs.effectiveTheme(this))
+                                .setTitle("Backup Restored")
+                                .setMessage(
+                                    "Restored from local backup:\n" +
+                                        "• ${stats.librariesRestored} new libraries\n" +
+                                        "• ${stats.booksAdded} books added, ${stats.booksUpdated} updated\n" +
+                                        "• ${stats.bookmarksRestored} bookmarks restored\n" +
+                                        "• ${stats.historyRestored} history entries restored\n" +
+                                        "• Preferences: ${if (stats.prefsRestored) "Restored" else "Unchanged"}"
+                                )
+                                .setPositiveButton("OK", null)
+                                .show()
+                        }
+                    } catch (e: Throwable) {
+                        mainHandler.post {
+                            if (isFinishing || isDestroyed) return@post
+                            Toast.makeText(this, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun addSectionHeader(title: String, theme: ReadingTheme) {
         content.addView(TextView(this).apply {
             text = title
@@ -357,6 +598,66 @@ class SettingsActivity : Activity() {
             setTextColor(theme.muted)
             setPadding(UiUtils.dp(this@SettingsActivity, 2f), UiUtils.dp(this@SettingsActivity, 16f), 0, UiUtils.dp(this@SettingsActivity, 8f))
         })
+    }
+
+    private fun addSegmentedCard(
+        title: String,
+        subtitle: String,
+        options: List<Pair<String, Int>>,
+        selectedValue: Int,
+        theme: ReadingTheme,
+        onSelect: (Int) -> Unit
+    ) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiUtils.roundedBg(theme.surface, 14f, this@SettingsActivity, theme.divider, 1f)
+            setPadding(UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 12f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 12f))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiUtils.dp(this@SettingsActivity, 8f)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = title
+            textSize = 14f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.text)
+        })
+        card.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 11.5f
+            setLineSpacing(0f, 1.25f)
+            setTextColor(theme.muted)
+            setPadding(0, UiUtils.dp(this@SettingsActivity, 2f), 0, UiUtils.dp(this@SettingsActivity, 10f))
+        })
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        options.forEachIndexed { idx, (label, value) ->
+            val sel = value == selectedValue
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                typeface = Typeface.create(Typeface.SANS_SERIF, if (sel) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (sel) Color.WHITE else theme.text)
+                background = UiUtils.roundedBg(
+                    if (sel) theme.accent else theme.bg,
+                    9f,
+                    this@SettingsActivity,
+                    if (sel) 0 else theme.divider,
+                    1f
+                )
+                setPadding(0, UiUtils.dp(this@SettingsActivity, 8f), 0, UiUtils.dp(this@SettingsActivity, 8f))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < options.lastIndex) rightMargin = UiUtils.dp(this@SettingsActivity, 6f)
+                }
+                setOnClickListener {
+                    if (value != selectedValue) onSelect(value)
+                }
+            })
+        }
+        card.addView(row)
+        content.addView(card)
     }
 
     private fun addSwitchCard(
@@ -402,5 +703,10 @@ class SettingsActivity : Activity() {
         card.addView(textCol)
         card.addView(sw)
         content.addView(card)
+    }
+
+    companion object {
+        private const val REQ_EXPORT_BACKUP = 3001
+        private const val REQ_RESTORE_BACKUP = 3002
     }
 }

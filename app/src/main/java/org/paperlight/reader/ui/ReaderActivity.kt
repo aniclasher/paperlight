@@ -19,7 +19,11 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.app.AlertDialog
+import android.os.ParcelFileDescriptor
+import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.ListView
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -60,6 +64,7 @@ class ReaderActivity : Activity() {
 
     private var book: Book? = null
     private var resolvedBookFile: File? = null
+    private var resolvedPdfPfd: ParcelFileDescriptor? = null
     private var parser: BookParser? = null
     private var currentChapterIdx = 0
     private var currentChapterData: ChapterData? = null
@@ -126,6 +131,7 @@ class ReaderActivity : Activity() {
     }
     private var appliedTheme: ReadingTheme? = null
     private var appliedCbzRtl = false
+    private var appliedStatusStripPos = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -142,6 +148,7 @@ class ReaderActivity : Activity() {
         activeEngineMode = app.prefs.engineMode
         appliedTheme = app.prefs.effectiveTheme(this)
         appliedCbzRtl = app.prefs.cbzRtlMode
+        appliedStatusStripPos = app.prefs.statusStripPosition
 
         applyWindowFlags()
         buildShell()
@@ -149,16 +156,34 @@ class ReaderActivity : Activity() {
 
         // Resolve file/SAF URI off the UI thread so large content:// books never cause an ANR
         app.ioExecutor.execute {
-            val readable = BookSource.openAsReadableFile(this, loaded.filePath, loaded.format)
-            mainHandler.post {
-                if (isFinishing || isDestroyed) return@post
-                if (readable == null || !readable.exists()) {
-                    Toast.makeText(this, "Original file missing or permission revoked. Re-import to relink.", Toast.LENGTH_LONG).show()
-                    finish()
-                    return@post
+            if (loaded.format == BookFormat.PDF) {
+                // Zero-copy direct ParcelFileDescriptor for instant PDF opening!
+                val pfd = BookSource.openParcelFileDescriptor(this, loaded.filePath)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) {
+                        try { pfd?.close() } catch (_: Throwable) {}
+                        return@post
+                    }
+                    if (pfd == null) {
+                        Toast.makeText(this, "Original PDF missing or permission revoked. Re-import to relink.", Toast.LENGTH_LONG).show()
+                        finish()
+                        return@post
+                    }
+                    resolvedPdfPfd = pfd
+                    openBookContent()
                 }
-                resolvedBookFile = readable
-                openBookContent()
+            } else {
+                val readable = BookSource.openAsReadableFile(this, loaded.filePath, loaded.format)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    if (readable == null || !readable.exists()) {
+                        Toast.makeText(this, "Original file missing or permission revoked. Re-import to relink.", Toast.LENGTH_LONG).show()
+                        finish()
+                        return@post
+                    }
+                    resolvedBookFile = readable
+                    openBookContent()
+                }
             }
         }
     }
@@ -208,11 +233,17 @@ class ReaderActivity : Activity() {
         }
         root.addView(contentHost)
 
-        // Subtle Footer Status Strip (never overlaps text thanks to bottom padding)
+        // Subtle Status Strip (configurable Top or Bottom; never overlaps text)
+        val stripAtTop = app.prefs.statusStripPosition == 1
         statusStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(UiUtils.dp(this@ReaderActivity, 20f), 0, UiUtils.dp(this@ReaderActivity, 20f), UiUtils.dp(this@ReaderActivity, 6f))
+            setPadding(
+                UiUtils.dp(this@ReaderActivity, 20f),
+                if (stripAtTop) UiUtils.dp(this@ReaderActivity, 4f) else 0,
+                UiUtils.dp(this@ReaderActivity, 20f),
+                if (stripAtTop) 0 else UiUtils.dp(this@ReaderActivity, 6f)
+            )
             visibility = if (app.prefs.showStatusStrip) View.VISIBLE else View.GONE
         }
         statusLeft = TextView(this).apply {
@@ -230,7 +261,11 @@ class ReaderActivity : Activity() {
         statusStrip.addView(statusRight)
         root.addView(
             statusStrip,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this, 24f), Gravity.BOTTOM)
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                UiUtils.dp(this, 24f),
+                if (stripAtTop) Gravity.TOP else Gravity.BOTTOM
+            )
         )
 
         // Thin 2dp bottom reading progress bar
@@ -534,7 +569,7 @@ class ReaderActivity : Activity() {
     private fun engineBadgeText(): String {
         val b = book ?: return ""
         return when (b.format) {
-            BookFormat.PDF -> "Native PdfRenderer" + if (app.prefs.lowRamMode) " · RGB_565" else ""
+            BookFormat.PDF -> "Native PdfRenderer" + if (app.prefs.lowRamMode) " · Low-RAM" else ""
             BookFormat.CBZ -> "Native Image Viewer" + if (app.prefs.cbzRtlMode) " · Manga RTL" else ""
             else -> activeEngineMode.title + if (app.prefs.lowRamMode) " · 2GB Safe" else ""
         }
@@ -549,12 +584,13 @@ class ReaderActivity : Activity() {
 
     private fun openBookContent() {
         val b = book ?: return
-        val file = resolvedBookFile ?: return
-        val bottomPad = if (app.prefs.showStatusStrip) UiUtils.dp(this, 22f) else UiUtils.dp(this, 4f)
+        val stripPad = if (app.prefs.showStatusStrip) UiUtils.dp(this, 22f) else UiUtils.dp(this, 4f)
 
         when (b.format) {
             BookFormat.PDF -> {
-                val pv = PdfReaderView(this, app.prefs, file).apply {
+                val pfd = resolvedPdfPfd ?: return
+                resolvedPdfPfd = null
+                val pv = PdfReaderView(this, app.prefs).apply {
                     onCenterTap = { toggleHud() }
                     onBrightnessDrag = { handleBrightnessDrag(it) }
                     onPageChanged = { idx, count ->
@@ -568,9 +604,10 @@ class ReaderActivity : Activity() {
                 pdfView = pv
                 contentHost.removeAllViews()
                 contentHost.addView(pv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                pv.open(b.currentChapter)
+                pv.openDescriptor(pfd, b.currentChapter)
             }
             BookFormat.CBZ -> {
+                val file = resolvedBookFile ?: return
                 val cv = CbzReaderView(this, app.prefs, file).apply {
                     onCenterTap = { toggleHud() }
                     onBrightnessDrag = { handleBrightnessDrag(it) }
@@ -588,7 +625,8 @@ class ReaderActivity : Activity() {
                 cv.open(b.currentChapter)
             }
             else -> {
-                attachTextEngineView(bottomPad)
+                val file = resolvedBookFile ?: return
+                attachTextEngineView(stripPad)
                 app.ioExecutor.execute {
                     try {
                         val p = ParserFactory.create(b.format, file)
@@ -622,10 +660,11 @@ class ReaderActivity : Activity() {
                 onRequestNextChapter = { goNextChapter() }
             )
             webViewHost = wv
+            val stripAtTop = app.prefs.statusStripPosition == 1
             contentHost.addView(
                 wv,
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                    bottomMargin = bottomPad
+                    if (stripAtTop) topMargin = bottomPad else bottomMargin = bottomPad
                 }
             )
         } else {
@@ -651,10 +690,11 @@ class ReaderActivity : Activity() {
                 }
             }
             engineView = ev
+            val stripAtTop = app.prefs.statusStripPosition == 1
             contentHost.addView(
                 ev,
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                    bottomMargin = bottomPad
+                    if (stripAtTop) topMargin = bottomPad else bottomMargin = bottomPad
                 }
             )
         }
@@ -1068,15 +1108,21 @@ class ReaderActivity : Activity() {
 
     private fun showTocDialog() {
         val b = book ?: return
+        val theme = app.prefs.effectiveTheme(this)
         if (b.format == BookFormat.PDF || b.format == BookFormat.CBZ) {
             val total = if (b.format == BookFormat.PDF) (pdfView?.pageCount ?: 1) else (cbzView?.pageCount ?: 1)
+            val pct = if (total > 1) ((currentChapterIdx.toFloat() / (total - 1)) * 100f).toInt().coerceIn(0, 100) else 100
             val et = EditText(this).apply {
                 hint = "1 – $total"
                 inputType = android.text.InputType.TYPE_CLASS_NUMBER
                 setText("${currentChapterIdx + 1}")
+                setTextColor(theme.text)
+                setHintTextColor(theme.muted)
+                backgroundTintList = ColorStateList.valueOf(theme.accent)
             }
-            UiUtils.themedDialog(this, app.prefs.effectiveTheme(this))
+            UiUtils.themedDialog(this, theme)
                 .setTitle("Go to Page (1–$total)")
+                .setMessage("Currently at Page ${currentChapterIdx + 1} of $total  ·  $pct%")
                 .setView(et)
                 .setPositiveButton("Go") { _, _ ->
                     val target = (et.text.toString().toIntOrNull() ?: 1) - 1
@@ -1086,17 +1132,175 @@ class ReaderActivity : Activity() {
                 .show()
             return
         }
-        val toc = parser?.toc.orEmpty()
-        if (toc.isEmpty()) {
+        val p = parser ?: return
+        val totalChapters = p.chapterCount.coerceAtLeast(1)
+        val toc = p.toc
+        if (toc.isEmpty() && totalChapters <= 1) {
             Toast.makeText(this, "No table of contents.", Toast.LENGTH_SHORT).show()
             return
         }
-        val labels = toc.map { ("  ".repeat(it.level.coerceAtMost(3))) + it.title }.toTypedArray()
-        UiUtils.themedDialog(this, app.prefs.effectiveTheme(this))
-            .setTitle("Table of Contents")
-            .setItems(labels) { _, which ->
-                loadChapterAsync(toc[which].chapterIndex, 0, false)
+
+        // Preserve every original TOC title (including the novel's own chapter numbers) untouched
+        val displayItems = if (toc.isNotEmpty()) {
+            toc
+        } else {
+            (0 until totalChapters).map { idx ->
+                org.paperlight.reader.data.TocItem(title = p.chapterTitle(idx), chapterIndex = idx, level = 0)
             }
+        }
+
+        // Find the active TOC entry matching the user's current chronological chapter
+        var activeTocPos = displayItems.indexOfLast { it.chapterIndex <= currentChapterIdx }
+        if (activeTocPos < 0) activeTocPos = 0
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(theme.surface)
+        }
+
+        // Top Header with "Jump #" quick chronological jump
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(
+                UiUtils.dp(this@ReaderActivity, 18f),
+                UiUtils.dp(this@ReaderActivity, 14f),
+                UiUtils.dp(this@ReaderActivity, 14f),
+                UiUtils.dp(this@ReaderActivity, 12f)
+            )
+        }
+        header.addView(TextView(this).apply {
+            text = "Contents"
+            textSize = 18f
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            setTextColor(theme.text)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val jumpBtn = TextView(this).apply {
+            text = "Jump #"
+            textSize = 12f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.accent)
+            background = UiUtils.rippleBg(
+                Color.TRANSPARENT,
+                Color.argb(30, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent)),
+                8f,
+                this@ReaderActivity,
+                theme.accent
+            )
+            setPadding(UiUtils.dp(this@ReaderActivity, 10f), UiUtils.dp(this@ReaderActivity, 5f), UiUtils.dp(this@ReaderActivity, 10f), UiUtils.dp(this@ReaderActivity, 5f))
+        }
+        header.addView(jumpBtn)
+        container.addView(header)
+
+        // Top hairline divider
+        container.addView(View(this).apply {
+            setBackgroundColor(theme.divider)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@ReaderActivity, 1f))
+        })
+
+        // Scrollable TOC ListView (capped height so bottom chronological footer is always visible)
+        val listHeight = (resources.displayMetrics.heightPixels * 0.56f).toInt().coerceAtLeast(UiUtils.dp(this, 240f))
+        val listView = ListView(this).apply {
+            dividerHeight = 0
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight)
+        }
+        val adapter = object : ArrayAdapter<org.paperlight.reader.data.TocItem>(this, 0, displayItems) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = (convertView as? TextView) ?: TextView(this@ReaderActivity).apply {
+                    textSize = 14f
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val item = displayItems[position]
+                val isCurrent = position == activeTocPos
+                val indent = UiUtils.dp(this@ReaderActivity, 18f + item.level.coerceAtMost(3) * 14f)
+                tv.setPadding(indent, UiUtils.dp(this@ReaderActivity, 11f), UiUtils.dp(this@ReaderActivity, 18f), UiUtils.dp(this@ReaderActivity, 11f))
+                tv.text = item.title
+                tv.setTextColor(if (isCurrent) theme.accent else theme.text)
+                tv.typeface = Typeface.create(Typeface.SANS_SERIF, if (isCurrent) Typeface.BOLD else Typeface.NORMAL)
+                tv.setBackgroundColor(
+                    if (isCurrent) Color.argb(24, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent))
+                    else Color.TRANSPARENT
+                )
+                return tv
+            }
+        }
+        listView.adapter = adapter
+        listView.post {
+            listView.setSelection((activeTocPos - 3).coerceAtLeast(0))
+        }
+        container.addView(listView)
+
+        // Bottom hairline divider
+        container.addView(View(this).apply {
+            setBackgroundColor(theme.divider)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@ReaderActivity, 1f))
+        })
+
+        // Pinned Chronological Chapter Progress Footer (always visible at bottom of Contents)
+        val chronoCurrent = (currentChapterIdx + 1).coerceIn(1, totalChapters)
+        val chronoPct = ((chronoCurrent.toFloat() / totalChapters.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(theme.bg)
+            setPadding(
+                UiUtils.dp(this@ReaderActivity, 18f),
+                UiUtils.dp(this@ReaderActivity, 12f),
+                UiUtils.dp(this@ReaderActivity, 18f),
+                UiUtils.dp(this@ReaderActivity, 12f)
+            )
+        }
+        footer.addView(TextView(this).apply {
+            text = "Chapter $chronoCurrent of $totalChapters"
+            textSize = 13f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.accent)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        footer.addView(TextView(this).apply {
+            text = "$chronoPct%"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(theme.muted)
+        })
+        container.addView(footer)
+
+        val dialog: AlertDialog = UiUtils.themedDialog(this, theme)
+            .setView(container)
+            .create()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            dialog.dismiss()
+            loadChapterAsync(displayItems[position].chapterIndex, 0, false)
+        }
+        jumpBtn.setOnClickListener {
+            dialog.dismiss()
+            showJumpToChapterDialog(totalChapters)
+        }
+        dialog.show()
+    }
+
+    private fun showJumpToChapterDialog(totalChapters: Int) {
+        val theme = app.prefs.effectiveTheme(this)
+        val et = EditText(this).apply {
+            hint = "1 – $totalChapters"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText("${(currentChapterIdx + 1).coerceIn(1, totalChapters)}")
+            setTextColor(theme.text)
+            setHintTextColor(theme.muted)
+            backgroundTintList = ColorStateList.valueOf(theme.accent)
+        }
+        UiUtils.themedDialog(this, theme)
+            .setTitle("Jump to Chapter (1–$totalChapters)")
+            .setMessage("Enter the chronological chapter number across the entire book.")
+            .setView(et)
+            .setPositiveButton("Go") { _, _ ->
+                val target = (et.text.toString().toIntOrNull() ?: 1).coerceIn(1, totalChapters) - 1
+                loadChapterAsync(target, 0, false)
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -1601,6 +1805,28 @@ class ReaderActivity : Activity() {
         }
         statusStrip.visibility = if (app.prefs.showStatusStrip) View.VISIBLE else View.GONE
         progressTrack.visibility = if (app.prefs.showProgressBar) View.VISIBLE else View.GONE
+        if (appliedStatusStripPos != app.prefs.statusStripPosition) {
+            appliedStatusStripPos = app.prefs.statusStripPosition
+            val stripAtTop = appliedStatusStripPos == 1
+            (statusStrip.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.gravity = if (stripAtTop) Gravity.TOP else Gravity.BOTTOM
+                statusStrip.layoutParams = lp
+            }
+            statusStrip.setPadding(
+                UiUtils.dp(this, 20f),
+                if (stripAtTop) UiUtils.dp(this, 4f) else 0,
+                UiUtils.dp(this, 20f),
+                if (stripAtTop) 0 else UiUtils.dp(this, 6f)
+            )
+            val padPx = if (app.prefs.showStatusStrip) UiUtils.dp(this, 22f) else UiUtils.dp(this, 4f)
+            if (isTextFormat() && contentHost.childCount > 0) {
+                (contentHost.getChildAt(0).layoutParams as? FrameLayout.LayoutParams)?.let { clp ->
+                    clp.topMargin = if (stripAtTop) padPx else 0
+                    clp.bottomMargin = if (stripAtTop) 0 else padPx
+                    contentHost.getChildAt(0).layoutParams = clp
+                }
+            }
+        }
         lastStatusRight = ""
         val remChars = if (isTextFormat()) (currentChapterLen - currentCharOffset).coerceAtLeast(0) else -1
         updateStatus(currentChapterIdx, parser?.chapterCount ?: 1, lastGlobalProgress, lastStatusLeft, remChars)
@@ -1621,6 +1847,8 @@ class ReaderActivity : Activity() {
         prefetchedChapters.clear()
         webViewHost?.release()
         pdfView?.release()
+        try { resolvedPdfPfd?.close() } catch (_: Throwable) {}
+        resolvedPdfPfd = null
         cbzView?.release()
         parser?.close()
         // If this book used the temporary single-slot opaque-URI cache, free it on close

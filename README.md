@@ -1,8 +1,23 @@
 # Paperlight
 
-> **v1.1.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
+> **v1.2.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
 Paperlight is an offline-first ebook reader built for **instant loading**, **buttery-smooth page turns**, **low memory usage (2 GB RAM friendly)**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
+
+## What's New in v1.2.0
+
+- **Dramatically Faster PDF Loading:**
+  - **Zero-copy PDF opening:** Opens SAF `content://` and local PDFs directly via `ContentResolver.openFileDescriptor` (`ParcelFileDescriptor`) instead of copying entire multi-MB PDFs into cache before displaying page 1.
+  - **Fast first-paint + on-demand zoom sharpening:** Renders unzoomed pages at crisp `1.0×` display width (capped at 1440px in `ARGB_8888` as required by Android `PdfRenderer`), defers adjacent-page prefetch by 80ms so page 1 paints immediately, and automatically upgrades to `1.75×` high-res when zoomed in.
+- **Chronological Chapter Progress in Contents:**
+  - Pinned a bottom footer on the **Contents** dialog showing your chronological chapter position across all chapters in the book (e.g., `Chapter 12 of 48  ·  25%`), plus a **Jump #** button to jump directly to any chronological chapter — while keeping every novel's original TOC chapter titles and numbers completely intact and auto-scrolling to the active chapter.
+- **UI & Layout Customizations:**
+  - **Bookshelf Grid:** Choose `Auto`, `2`, `3`, or `4` columns and `Compact`, `Standard`, or `Spacious` card density (also accessible via long-pressing the grid/list button on the bookshelf).
+  - **Repositionable Controls:** Move the Navigation Bar (`Bottom` / `Top`), the `+ Add` button (`Bottom Right` / `Bottom Left` / `Top Bar`), and the Reader Status Strip (`Bottom` / `Top`).
+  - **Customizable Tap Zones:** Choose `Standard`, `Inverted`, or `One-Handed` tap zones across both text and PDF readers.
+  - **Bookshelf Element Toggles:** Show or hide the Continue Reading card, author names on grid cards, cover progress badges, cover format tags (`EPUB`/`PDF`/`CBZ`), and header subtitle.
+- **Offline Local Backup & Restore (`.json`):**
+  - Export and restore your libraries, books, reading progress, favorites, bookmarks, reading history, and all UI/reader settings to a local JSON file via Android's document picker — 100% offline with zero third-party dependencies.
 
 ## What's New in v1.1.0
 
@@ -17,7 +32,7 @@ Paperlight is an offline-first ebook reader built for **instant loading**, **but
   - **Instant in-place theme & slider updates** (no `Activity.recreate()` flash when switching themes or dragging font/spacing/margin sliders).
   - **Async file resolution & SQLite progress saving** (zero main-thread I/O or SAF copy ANRs).
   - **Async background rendering + 3-page LRU cache & prefetch** for both **PDF** and **CBZ** viewers, plus **natural numeric page sorting**, **pinch/double-tap zoom & pan**, and **left-edge brightness drag**.
-- **New Features (all v1.0.0 features preserved):**
+- **Reader Features (all v1.0.0 features preserved):**
   - **Offline Read Aloud (Text-to-Speech)** with play/pause in the top HUD and speed presets (`0.75×` – `1.75×`) in the Display sheet.
   - **Immersive Fullscreen Mode**, **thin bottom reading progress bar**, and **estimated chapter reading time remaining** (`~Xm`).
   - **Search result highlighting** when jumping to in-book search matches.
@@ -26,11 +41,11 @@ Paperlight is an offline-first ebook reader built for **instant loading**, **but
 
 ## Highlights
 
-- **Tiny Footprint:** ~255 KB release APK with **zero third-party dependencies**.
+- **Tiny Footprint:** ~260 KB release APK with **zero third-party dependencies**.
 - **Privacy by Design:** Zero `INTERNET` permission, zero ads, zero telemetry, zero trackers.
 - **Built for 2 GB RAM Devices:** Direct native `Canvas` + `StaticLayout` rendering (no WebView by default), lazy per-chapter ZIP/byte-offset streaming, reusable bitmap page-turn transition buffers, `RGB_565` Safe Mode, and SQLite WAL mode.
 - **Zero-Copy Library Storage:** Remembers direct file paths (and persistable SAF URIs) instead of duplicating books inside app storage. Removing a book never deletes your original file unless you explicitly check *"Also delete the original file from storage"*.
-- **Supported Formats:** `EPUB` (2 & 3), `TXT` (chunk-streamed), `MD`, `FB2`, `PDF` (native `PdfRenderer` with dark-mode filter, async prefetch, and pinch zoom), and `CBZ` (async prefetch, zoom, natural sort, Manga RTL mode).
+- **Supported Formats:** `EPUB` (2 & 3), `TXT` (chunk-streamed), `MD`, `FB2`, `PDF` (native `PdfRenderer` with zero-copy open, dark-mode filter, async prefetch, and pinch zoom), and `CBZ` (async prefetch, zoom, natural sort, Manga RTL mode).
 
 ## Building a Shareable APK
 

@@ -238,6 +238,19 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
     }
 
     @Synchronized
+    fun findBookByPathOrSourceKey(filePath: String, sourceKey: String?): Book? {
+        readableDatabase.query("books", null, "file_path=?", arrayOf(filePath), null, null, null, "1").use { c ->
+            if (c.moveToFirst()) return c.toBook()
+        }
+        if (!sourceKey.isNullOrBlank()) {
+            readableDatabase.query("books", null, "source_key=?", arrayOf(sourceKey), null, null, null, "1").use { c ->
+                if (c.moveToFirst()) return c.toBook()
+            }
+        }
+        return null
+    }
+
+    @Synchronized
     fun getAllBooks(sort: SortOrder, query: String = "", libraryId: Long? = null, favoritesOnly: Boolean = false): List<Book> {
         val orderBy = when (sort) {
             SortOrder.RECENT -> "CASE WHEN last_read_at > 0 THEN 0 ELSE 1 END, last_read_at DESC, added_at DESC"
@@ -339,13 +352,13 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
     // --- History ---
 
     @Synchronized
-    fun recordHistory(bookId: Long) {
+    fun recordHistory(bookId: Long, openedAt: Long = System.currentTimeMillis()) {
         val db = writableDatabase
         // Keep a clean timeline: avoid duplicate consecutive entries for the same book
         db.delete("history", "book_id=?", arrayOf(bookId.toString()))
         val cv = ContentValues().apply {
             put("book_id", bookId)
-            put("opened_at", System.currentTimeMillis())
+            put("opened_at", openedAt)
         }
         db.insert("history", null, cv)
         // Cap history to latest 200 items to stay ultra-light
@@ -415,6 +428,26 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         readableDatabase.query(
             "bookmarks", null, "book_id=?", arrayOf(bookId.toString()), null, null, "chapter_index ASC, char_offset ASC"
         ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    Bookmark(
+                        id = c.getLong(c.getColumnIndexOrThrow("id")),
+                        bookId = c.getLong(c.getColumnIndexOrThrow("book_id")),
+                        chapterIndex = c.getInt(c.getColumnIndexOrThrow("chapter_index")),
+                        charOffset = c.getInt(c.getColumnIndexOrThrow("char_offset")),
+                        label = c.getString(c.getColumnIndexOrThrow("label")),
+                        createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"))
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun getAllBookmarks(): List<Bookmark> {
+        val list = ArrayList<Bookmark>()
+        readableDatabase.query("bookmarks", null, null, null, null, null, "book_id ASC, chapter_index ASC, char_offset ASC").use { c ->
             while (c.moveToNext()) {
                 list.add(
                     Bookmark(
