@@ -17,6 +17,8 @@ class PaperlightApp : Application() {
         private set
     lateinit var ioExecutor: ExecutorService
         private set
+    lateinit var layoutExecutor: ExecutorService
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -25,7 +27,9 @@ class PaperlightApp : Application() {
         db = BookDatabase(this)
         coverCache = CoverCache(this, prefs)
         // Small bounded pool avoids spawning lots of threads on low-RAM/low-core devices
-        ioExecutor = Executors.newFixedThreadPool(2)
+        ioExecutor = Executors.newFixedThreadPool(3)
+        // Dedicated single-thread executor for off-UI-thread StaticLayout builds
+        layoutExecutor = Executors.newSingleThreadExecutor()
     }
 
     override fun onTrimMemory(level: Int) {

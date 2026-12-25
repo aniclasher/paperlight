@@ -13,6 +13,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.ImageView
 import org.paperlight.reader.data.ReadingTheme
@@ -91,6 +92,36 @@ object UiUtils {
         }
     }
 
+    /** Toggles immersive fullscreen cleanly across API 21–35 while preserving light/dark bar appearance. */
+    fun applyImmersiveMode(activity: Activity, immersive: Boolean, theme: ReadingTheme) {
+        val w = activity.window
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val ctrl = w.insetsController ?: return
+            if (immersive) {
+                ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                ctrl.hide(WindowInsets.Type.systemBars())
+            } else {
+                ctrl.show(WindowInsets.Type.systemBars())
+                applySystemBars(activity, theme)
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val immersiveFlags = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            @Suppress("DEPRECATION")
+            if (immersive) {
+                w.decorView.systemUiVisibility = w.decorView.systemUiVisibility or immersiveFlags
+            } else {
+                w.decorView.systemUiVisibility = w.decorView.systemUiVisibility and immersiveFlags.inv()
+                applySystemBars(activity, theme)
+            }
+        }
+    }
+
     /** Ensures proper status/navigation bar padding on Android 15+ forced edge-to-edge while staying safe on API 21+. */
     fun applySystemBarPadding(view: View) {
         val baseL = view.paddingLeft
@@ -103,7 +134,7 @@ object UiUtils {
             val left: Int
             val right: Int
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val sb = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                val sb = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 left = sb.left
                 top = sb.top
                 right = sb.right

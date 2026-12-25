@@ -98,7 +98,7 @@ class PrefsManager(context: Context) {
         set(v) = sp.edit().putBoolean(KEY_CONTINUOUS_SCROLL, v).apply()
 
     var pageTurnMode: PageTurnMode
-        get() = PageTurnMode.fromOrdinal(sp.getInt(KEY_PAGE_TURN_MODE, PageTurnMode.INSTANT.ordinal))
+        get() = PageTurnMode.fromOrdinal(sp.getInt(KEY_PAGE_TURN_MODE, PageTurnMode.SLIDE.ordinal))
         set(v) = sp.edit().putInt(KEY_PAGE_TURN_MODE, v.ordinal).apply()
 
     var volumeKeysTurnPages: Boolean
@@ -109,9 +109,21 @@ class PrefsManager(context: Context) {
         get() = sp.getBoolean(KEY_KEEP_SCREEN_ON, true)
         set(v) = sp.edit().putBoolean(KEY_KEEP_SCREEN_ON, v).apply()
 
+    var immersiveFullscreen: Boolean
+        get() = sp.getBoolean(KEY_IMMERSIVE_FULLSCREEN, false)
+        set(v) = sp.edit().putBoolean(KEY_IMMERSIVE_FULLSCREEN, v).apply()
+
     var showStatusStrip: Boolean
         get() = sp.getBoolean(KEY_SHOW_STATUS_STRIP, true)
         set(v) = sp.edit().putBoolean(KEY_SHOW_STATUS_STRIP, v).apply()
+
+    var showProgressBar: Boolean
+        get() = sp.getBoolean(KEY_SHOW_PROGRESS_BAR, true)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_PROGRESS_BAR, v).apply()
+
+    var showTimeRemaining: Boolean
+        get() = sp.getBoolean(KEY_SHOW_TIME_REMAINING, true)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_TIME_REMAINING, v).apply()
 
     var showClock: Boolean
         get() = sp.getBoolean(KEY_SHOW_CLOCK, true)
@@ -124,6 +136,14 @@ class PrefsManager(context: Context) {
     var autoScrollSpeedPxPerSec: Int
         get() = sp.getInt(KEY_AUTO_SCROLL_SPEED, 48).coerceIn(15, 220)
         set(v) = sp.edit().putInt(KEY_AUTO_SCROLL_SPEED, v.coerceIn(15, 220)).apply()
+
+    var ttsSpeed: Float
+        get() = sp.getFloat(KEY_TTS_SPEED, 1.0f).coerceIn(0.6f, 2.2f)
+        set(v) = sp.edit().putFloat(KEY_TTS_SPEED, v.coerceIn(0.6f, 2.2f)).apply()
+
+    var cbzRtlMode: Boolean
+        get() = sp.getBoolean(KEY_CBZ_RTL_MODE, false)
+        set(v) = sp.edit().putBoolean(KEY_CBZ_RTL_MODE, v).apply()
 
     var libraryGridView: Boolean
         get() = sp.getBoolean(KEY_LIBRARY_GRID, true)
@@ -227,10 +247,15 @@ class PrefsManager(context: Context) {
         private const val KEY_PAGE_TURN_MODE = "page_turn_mode"
         private const val KEY_VOLUME_KEYS = "volume_keys"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_IMMERSIVE_FULLSCREEN = "immersive_fullscreen"
         private const val KEY_SHOW_STATUS_STRIP = "show_status_strip"
+        private const val KEY_SHOW_PROGRESS_BAR = "show_progress_bar"
+        private const val KEY_SHOW_TIME_REMAINING = "show_time_remaining"
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val KEY_SHOW_BATTERY = "show_battery"
         private const val KEY_AUTO_SCROLL_SPEED = "auto_scroll_speed"
+        private const val KEY_TTS_SPEED = "tts_speed"
+        private const val KEY_CBZ_RTL_MODE = "cbz_rtl_mode"
         private const val KEY_LIBRARY_GRID = "library_grid"
         private const val KEY_SORT_ORDER = "sort_order"
         private const val KEY_BRIGHTNESS = "brightness"

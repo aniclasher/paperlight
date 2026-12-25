@@ -1,9 +1,9 @@
 package org.paperlight.reader.ui
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -11,6 +11,8 @@ import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
@@ -21,6 +23,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -47,6 +50,8 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class ReaderActivity : Activity() {
 
@@ -64,39 +69,63 @@ class ReaderActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private lateinit var contentHost: FrameLayout
+    private var loadingSpinner: ProgressBar? = null
     private var engineView: ReaderEngineView? = null
     private var webViewHost: WebViewReaderHost? = null
     private var pdfView: PdfReaderView? = null
     private var cbzView: CbzReaderView? = null
 
+    private lateinit var progressTrack: FrameLayout
+    private lateinit var progressFill: View
     private lateinit var statusStrip: LinearLayout
     private lateinit var statusLeft: TextView
     private lateinit var statusRight: TextView
 
     private lateinit var topOverlay: LinearLayout
+    private lateinit var backBtn: ImageView
     private lateinit var topTitle: TextView
     private lateinit var topEnginePill: TextView
+    private var searchBtn: ImageView? = null
+    private var ttsBtn: ImageView? = null
     private lateinit var favoriteBtn: ImageView
     private lateinit var bookmarkBtn: ImageView
+    private lateinit var settingsBtn: ImageView
 
     private lateinit var bottomOverlay: LinearLayout
     private lateinit var bottomChapterLabel: TextView
     private lateinit var bottomSeek: SeekBar
     private lateinit var bottomPctLabel: TextView
-    private lateinit var autoScrollBtn: ImageView
+    private lateinit var actionRow: LinearLayout
+    private var autoScrollBtn: ImageView? = null
     private var styleSheet: LinearLayout? = null
 
     private var hudVisible = false
-    private val saveRunnable = Runnable { persistProgress() }
+    private val saveRunnable = Runnable { persistProgressAsync() }
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
-    // Cached status state eliminates per-frame Binder IPC (BATTERY_CHANGED) and TextView requestLayout()!
     private var cachedBatteryPct = -1
     private var lastBatteryPollMs = 0L
     private var lastStatusLeft = ""
     private var lastStatusRight = ""
-    private var prefetchedChapterIdx = -1
-    private var prefetchedChapterData: ChapterData? = null
-    private var prefetchedSpanned: CharSequence? = null
+    private var lastGlobalProgress = 0f
+
+    // 2-slot chapter prefetch cache (prev + next) + load sequence token
+    private data class PrefetchedChapter(val data: ChapterData, val spanned: CharSequence)
+    private val prefetchedChapters = ConcurrentHashMap<Int, PrefetchedChapter>()
+    private val chapterLoadSeq = AtomicInteger(0)
+
+    // Built-in offline Text-to-Speech (Read Aloud)
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsSpeaking = false
+    private var ttsChunks: List<String> = emptyList()
+    private var ttsChunkIdx = 0
+    private val ttsContinueRunnable = Runnable {
+        if (ttsSpeaking && !isFinishing && !isDestroyed) {
+            startSpeakingFromCurrentPosition()
+        }
+    }
+    private var appliedTheme: ReadingTheme? = null
+    private var appliedCbzRtl = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,26 +136,37 @@ class ReaderActivity : Activity() {
             finish()
             return
         }
-        val readable = BookSource.openAsReadableFile(this, loaded.filePath, loaded.format)
-        if (readable == null || !readable.exists()) {
-            Toast.makeText(this, "Original file missing or permission revoked. Re-import to relink.", Toast.LENGTH_LONG).show()
-            finish()
-            return
-        }
         book = loaded
-        resolvedBookFile = readable
         currentChapterIdx = loaded.currentChapter.coerceAtLeast(0)
         currentCharOffset = loaded.currentCharOffset.coerceAtLeast(0)
         activeEngineMode = app.prefs.engineMode
+        appliedTheme = app.prefs.effectiveTheme(this)
+        appliedCbzRtl = app.prefs.cbzRtlMode
 
         applyWindowFlags()
         buildShell()
-        openBookContent()
+        showLoading(true)
+
+        // Resolve file/SAF URI off the UI thread so large content:// books never cause an ANR
+        app.ioExecutor.execute {
+            val readable = BookSource.openAsReadableFile(this, loaded.filePath, loaded.format)
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (readable == null || !readable.exists()) {
+                    Toast.makeText(this, "Original file missing or permission revoked. Re-import to relink.", Toast.LENGTH_LONG).show()
+                    finish()
+                    return@post
+                }
+                resolvedBookFile = readable
+                openBookContent()
+            }
+        }
     }
 
     private fun applyWindowFlags() {
         val theme = app.prefs.effectiveTheme(this)
         UiUtils.applySystemBars(this, theme)
+        UiUtils.applyImmersiveMode(this, app.prefs.immersiveFullscreen && !hudVisible, theme)
         if (app.prefs.keepScreenOn) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
@@ -135,6 +175,24 @@ class ReaderActivity : Activity() {
         val b = app.prefs.screenBrightness
         if (b in 0.02f..1f) {
             window.attributes = window.attributes.apply { screenBrightness = b }
+        }
+    }
+
+    private fun showLoading(show: Boolean) {
+        if (show) {
+            if (loadingSpinner == null) {
+                loadingSpinner = ProgressBar(this).apply {
+                    isIndeterminate = true
+                    indeterminateTintList = ColorStateList.valueOf(app.prefs.effectiveTheme(this@ReaderActivity).accent)
+                }
+                root.addView(
+                    loadingSpinner,
+                    FrameLayout.LayoutParams(UiUtils.dp(this, 36f), UiUtils.dp(this, 36f), Gravity.CENTER)
+                )
+            }
+            loadingSpinner?.visibility = View.VISIBLE
+        } else {
+            loadingSpinner?.visibility = View.GONE
         }
     }
 
@@ -154,7 +212,7 @@ class ReaderActivity : Activity() {
         statusStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(UiUtils.dp(this@ReaderActivity, 20f), 0, UiUtils.dp(this@ReaderActivity, 20f), UiUtils.dp(this@ReaderActivity, 5f))
+            setPadding(UiUtils.dp(this@ReaderActivity, 20f), 0, UiUtils.dp(this@ReaderActivity, 20f), UiUtils.dp(this@ReaderActivity, 6f))
             visibility = if (app.prefs.showStatusStrip) View.VISIBLE else View.GONE
         }
         statusLeft = TextView(this).apply {
@@ -172,7 +230,22 @@ class ReaderActivity : Activity() {
         statusStrip.addView(statusRight)
         root.addView(
             statusStrip,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this, 22f), Gravity.BOTTOM)
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this, 24f), Gravity.BOTTOM)
+        )
+
+        // Thin 2dp bottom reading progress bar
+        progressTrack = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(45, Color.red(theme.divider), Color.green(theme.divider), Color.blue(theme.divider)))
+            visibility = if (app.prefs.showProgressBar) View.VISIBLE else View.GONE
+        }
+        progressFill = View(this).apply {
+            setBackgroundColor(theme.accent)
+            layoutParams = FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        progressTrack.addView(progressFill)
+        root.addView(
+            progressTrack,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this, 2f), Gravity.BOTTOM)
         )
 
         // Top HUD Overlay
@@ -184,7 +257,9 @@ class ReaderActivity : Activity() {
             setPadding(UiUtils.dp(this@ReaderActivity, 6f), UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 8f))
             visibility = View.GONE
         }
-        topOverlay.addView(UiUtils.iconButton(this, R.drawable.ic_back, theme.text) { finish() })
+        backBtn = UiUtils.iconButton(this, R.drawable.ic_back, theme.text) { finish() }
+        topOverlay.addView(backBtn)
+
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -209,10 +284,16 @@ class ReaderActivity : Activity() {
         topOverlay.addView(titleCol)
 
         if (isTextFormat()) {
-            topOverlay.addView(UiUtils.iconButton(this, R.drawable.ic_search, theme.text) {
+            searchBtn = UiUtils.iconButton(this, R.drawable.ic_search, theme.text) {
                 hideHud()
                 showSearchDialog()
-            })
+            }
+            topOverlay.addView(searchBtn)
+
+            ttsBtn = UiUtils.iconButton(this, R.drawable.ic_volume, theme.text) {
+                toggleReadAloud()
+            }
+            topOverlay.addView(ttsBtn)
         }
         val initialFav = book?.isFavorite == true
         favoriteBtn = UiUtils.iconButton(
@@ -225,8 +306,8 @@ class ReaderActivity : Activity() {
             app.db.setFavorite(b.id, next)
             book = b.copy(isFavorite = next)
             favoriteBtn.setImageResource(if (next) R.drawable.ic_heart else R.drawable.ic_heart_outline)
-            favoriteBtn.imageTintList = android.content.res.ColorStateList.valueOf(
-                if (next) Color.parseColor("#C24A4A") else app.prefs.theme.text
+            favoriteBtn.imageTintList = ColorStateList.valueOf(
+                if (next) Color.parseColor("#C24A4A") else app.prefs.effectiveTheme(this).text
             )
             Toast.makeText(this, if (next) "Added to Favorites" else "Removed from Favorites", Toast.LENGTH_SHORT).show()
         }
@@ -235,10 +316,11 @@ class ReaderActivity : Activity() {
             toggleOrAddBookmark()
         }
         topOverlay.addView(bookmarkBtn)
-        topOverlay.addView(UiUtils.iconButton(this, R.drawable.ic_settings, theme.text) {
+        settingsBtn = UiUtils.iconButton(this, R.drawable.ic_settings, theme.text) {
             hideHud()
             startActivity(Intent(this, SettingsActivity::class.java))
-        })
+        }
+        topOverlay.addView(settingsBtn)
         root.addView(
             topOverlay,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
@@ -290,13 +372,27 @@ class ReaderActivity : Activity() {
         seekRow.addView(bottomPctLabel)
         bottomOverlay.addView(seekRow)
 
-        val actionRow = LinearLayout(this).apply {
+        actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = UiUtils.dp(this@ReaderActivity, 6f)
             }
         }
+        rebuildActionRow(theme)
+        bottomOverlay.addView(actionRow)
+
+        root.addView(
+            bottomOverlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        )
+
+        setContentView(root)
+        UiUtils.applySystemBarPadding(root)
+    }
+
+    private fun rebuildActionRow(theme: ReadingTheme) {
+        actionRow.removeAllViews()
         actionRow.addView(hudChip("Contents", R.drawable.ic_toc, theme) {
             hideHud()
             showTocDialog()
@@ -311,12 +407,24 @@ class ReaderActivity : Activity() {
                 openImageGallery(startKey = null, startGrid = true)
             })
         }
+        if (book?.format == BookFormat.CBZ) {
+            val rtlLabel = if (app.prefs.cbzRtlMode) "RTL" else "LTR"
+            actionRow.addView(hudChip(rtlLabel, R.drawable.ic_sort, theme) {
+                app.prefs.cbzRtlMode = !app.prefs.cbzRtlMode
+                rebuildActionRow(app.prefs.effectiveTheme(this))
+                Toast.makeText(
+                    this,
+                    if (app.prefs.cbzRtlMode) "Manga Right-to-Left mode ON" else "Standard Left-to-Right mode ON",
+                    Toast.LENGTH_SHORT
+                ).show()
+            })
+        }
         if (isTextFormat()) {
             actionRow.addView(hudChip("Display", R.drawable.ic_text, theme) {
                 showStyleSheet()
             })
         }
-        autoScrollBtn = UiUtils.iconButton(
+        val asBtn = UiUtils.iconButton(
             this,
             if (engineView?.isAutoScrolling() == true) R.drawable.ic_pause else R.drawable.ic_play,
             theme.text,
@@ -325,24 +433,73 @@ class ReaderActivity : Activity() {
             val ev = engineView ?: return@iconButton
             val next = !ev.isAutoScrolling()
             ev.setAutoScroll(next)
-            autoScrollBtn.setImageResource(if (next) R.drawable.ic_pause else R.drawable.ic_play)
+            autoScrollBtn?.setImageResource(if (next) R.drawable.ic_pause else R.drawable.ic_play)
             if (next) {
                 hideHud()
                 Toast.makeText(this, "Auto-scroll ON (tap center to pause)", Toast.LENGTH_SHORT).show()
             }
         }
+        autoScrollBtn = asBtn
         if (isTextFormat() && activeEngineMode != EngineMode.WEBVIEW) {
-            actionRow.addView(autoScrollBtn)
+            actionRow.addView(asBtn)
         }
-        bottomOverlay.addView(actionRow)
+    }
 
-        root.addView(
-            bottomOverlay,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+    /** Instant in-place theme update across the entire ReaderActivity — ZERO Activity recreate()! */
+    private fun applyThemeLive() {
+        val theme = app.prefs.effectiveTheme(this)
+        appliedTheme = theme
+        appliedCbzRtl = app.prefs.cbzRtlMode
+        applyWindowFlags()
+        root.setBackgroundColor(theme.bg)
+        loadingSpinner?.indeterminateTintList = ColorStateList.valueOf(theme.accent)
+        statusLeft.setTextColor(theme.muted)
+        statusRight.setTextColor(theme.muted)
+        progressTrack.setBackgroundColor(Color.argb(45, Color.red(theme.divider), Color.green(theme.divider), Color.blue(theme.divider)))
+        progressFill.setBackgroundColor(theme.accent)
+
+        topOverlay.setBackgroundColor(theme.surface)
+        backBtn.imageTintList = ColorStateList.valueOf(theme.text)
+        topTitle.setTextColor(theme.text)
+        topEnginePill.setTextColor(theme.accent)
+        searchBtn?.imageTintList = ColorStateList.valueOf(theme.text)
+        ttsBtn?.imageTintList = ColorStateList.valueOf(if (ttsSpeaking) theme.accent else theme.text)
+        favoriteBtn.imageTintList = ColorStateList.valueOf(
+            if (book?.isFavorite == true) Color.parseColor("#C24A4A") else theme.text
         )
+        bookmarkBtn.imageTintList = ColorStateList.valueOf(theme.text)
+        settingsBtn.imageTintList = ColorStateList.valueOf(theme.text)
 
-        setContentView(root)
-        UiUtils.applySystemBarPadding(root)
+        bottomOverlay.setBackgroundColor(theme.surface)
+        bottomChapterLabel.setTextColor(theme.muted)
+        bottomPctLabel.setTextColor(theme.text)
+        rebuildActionRow(theme)
+
+        prefetchedChapters.clear()
+        when (book?.format) {
+            BookFormat.PDF -> pdfView?.applyThemeFilter()
+            BookFormat.CBZ -> cbzView?.applyThemeBackground()
+            else -> {
+                if (activeEngineMode == EngineMode.WEBVIEW) {
+                    currentChapterData?.let { webViewHost?.renderChapterHtml(it.html) }
+                } else {
+                    // Re-apply immediately for instant background/text switch, then re-parse accents in background
+                    engineView?.applyStyleChanges(preserveReadingPosition = true)
+                    currentChapterData?.let { ch ->
+                        val seq = chapterLoadSeq.incrementAndGet()
+                        app.ioExecutor.execute {
+                            val sp = parseChapterSpanned(ch)
+                            mainHandler.post {
+                                if (chapterLoadSeq.get() == seq && !isFinishing && !isDestroyed) {
+                                    engineView?.setChapterContent(sp, currentCharOffset, false)
+                                    prefetchAdjacentChapters(currentChapterIdx)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun hudChip(label: String, iconRes: Int, theme: ReadingTheme, onClick: () -> Unit): LinearLayout {
@@ -350,19 +507,20 @@ class ReaderActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = UiUtils.rippleBg(Color.TRANSPARENT, Color.argb(30, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent)), 10f, this@ReaderActivity)
-            setPadding(UiUtils.dp(this@ReaderActivity, 12f), UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 12f), UiUtils.dp(this@ReaderActivity, 8f))
+            setPadding(UiUtils.dp(this@ReaderActivity, 10f), UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 10f), UiUtils.dp(this@ReaderActivity, 8f))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
             addView(ImageView(this@ReaderActivity).apply {
                 setImageResource(iconRes)
-                imageTintList = android.content.res.ColorStateList.valueOf(theme.text)
+                imageTintList = ColorStateList.valueOf(theme.text)
                 layoutParams = LinearLayout.LayoutParams(UiUtils.dp(this@ReaderActivity, 18f), UiUtils.dp(this@ReaderActivity, 18f))
             })
             addView(TextView(this@ReaderActivity).apply {
                 text = " $label"
-                textSize = 12f
+                textSize = 11.5f
+                maxLines = 1
                 setTextColor(theme.text)
             })
         }
@@ -377,24 +535,33 @@ class ReaderActivity : Activity() {
         val b = book ?: return ""
         return when (b.format) {
             BookFormat.PDF -> "Native PdfRenderer" + if (app.prefs.lowRamMode) " · RGB_565" else ""
-            BookFormat.CBZ -> "Native Image Viewer" + if (app.prefs.lowRamMode) " · RGB_565" else ""
+            BookFormat.CBZ -> "Native Image Viewer" + if (app.prefs.cbzRtlMode) " · Manga RTL" else ""
             else -> activeEngineMode.title + if (app.prefs.lowRamMode) " · 2GB Safe" else ""
         }
+    }
+
+    private fun handleBrightnessDrag(deltaFraction: Float) {
+        val cur = if (window.attributes.screenBrightness in 0.02f..1f) window.attributes.screenBrightness else 0.5f
+        val next = (cur + deltaFraction).coerceIn(0.03f, 1f)
+        window.attributes = window.attributes.apply { screenBrightness = next }
+        app.prefs.screenBrightness = next
     }
 
     private fun openBookContent() {
         val b = book ?: return
         val file = resolvedBookFile ?: return
-        val bottomPad = if (app.prefs.showStatusStrip) UiUtils.dp(this, 18f) else 0
+        val bottomPad = if (app.prefs.showStatusStrip) UiUtils.dp(this, 22f) else UiUtils.dp(this, 4f)
 
         when (b.format) {
             BookFormat.PDF -> {
                 val pv = PdfReaderView(this, app.prefs, file).apply {
                     onCenterTap = { toggleHud() }
+                    onBrightnessDrag = { handleBrightnessDrag(it) }
                     onPageChanged = { idx, count ->
+                        showLoading(false)
                         currentChapterIdx = idx
                         val pct = if (count > 1) idx.toFloat() / (count - 1) else 1f
-                        updateStatus(idx, count, pct, "Page ${idx + 1} / $count")
+                        updateStatus(idx, count, pct, "Page ${idx + 1} / $count", remainingChars = -1)
                         scheduleSave()
                     }
                 }
@@ -406,10 +573,12 @@ class ReaderActivity : Activity() {
             BookFormat.CBZ -> {
                 val cv = CbzReaderView(this, app.prefs, file).apply {
                     onCenterTap = { toggleHud() }
+                    onBrightnessDrag = { handleBrightnessDrag(it) }
                     onPageChanged = { idx, count ->
+                        showLoading(false)
                         currentChapterIdx = idx
                         val pct = if (count > 1) idx.toFloat() / (count - 1) else 1f
-                        updateStatus(idx, count, pct, "Page ${idx + 1} / $count")
+                        updateStatus(idx, count, pct, "Page ${idx + 1} / $count", remainingChars = -1)
                         scheduleSave()
                     }
                 }
@@ -428,6 +597,7 @@ class ReaderActivity : Activity() {
                         loadChapterAsync(currentChapterIdx.coerceIn(0, p.chapterCount - 1), currentCharOffset, false)
                     } catch (e: Throwable) {
                         mainHandler.post {
+                            showLoading(false)
                             Toast.makeText(this, "Failed to open book: ${e.message}", Toast.LENGTH_LONG).show()
                             finish()
                         }
@@ -468,17 +638,13 @@ class ReaderActivity : Activity() {
                         val p = parser
                         val prog = p?.estimateProgress(currentChapterIdx, charOffset, currentChapterLen) ?: 0f
                         val label = "${p?.chapterTitle(currentChapterIdx) ?: ""}  ·  ${pageIndex + 1}/$pageCount"
-                        updateStatus(currentChapterIdx, p?.chapterCount ?: 1, prog, label)
+                        val remChars = (currentChapterLen - charOffset).coerceAtLeast(0)
+                        updateStatus(currentChapterIdx, p?.chapterCount ?: 1, prog, label, remainingChars = remChars)
                         scheduleSave()
                     }
                     override fun onRequestNextChapter() = goNextChapter()
                     override fun onRequestPrevChapter() = goPrevChapter(goToEnd = true)
-                    override fun onBrightnessDrag(deltaFraction: Float) {
-                        val cur = if (window.attributes.screenBrightness in 0.02f..1f) window.attributes.screenBrightness else 0.5f
-                        val next = (cur + deltaFraction).coerceIn(0.03f, 1f)
-                        window.attributes = window.attributes.apply { screenBrightness = next }
-                        app.prefs.screenBrightness = next
-                    }
+                    override fun onBrightnessDrag(deltaFraction: Float) = handleBrightnessDrag(deltaFraction)
                     override fun onImageLongPress(imageKey: String) {
                         openImageGallery(startKey = imageKey, startGrid = false)
                     }
@@ -506,37 +672,53 @@ class ReaderActivity : Activity() {
         })
     }
 
-    private fun loadChapterAsync(index: Int, charOffset: Int, goToLastPage: Boolean) {
+    private fun loadChapterAsync(
+        index: Int,
+        charOffset: Int,
+        goToLastPage: Boolean,
+        highlightQuery: String? = null,
+        continueTts: Boolean = false
+    ) {
         val p = parser ?: return
         val safeIdx = index.coerceIn(0, (p.chapterCount - 1).coerceAtLeast(0))
-        // Instant 0ms chapter turn if the next chapter was already prefetched!
-        if (activeEngineMode != EngineMode.WEBVIEW && prefetchedChapterIdx == safeIdx && prefetchedSpanned != null) {
-            val ch = prefetchedChapterData
-            val sp = prefetchedSpanned!!
-            prefetchedChapterIdx = -1
-            prefetchedChapterData = null
-            prefetchedSpanned = null
+        val seq = chapterLoadSeq.incrementAndGet()
+
+        // Instant 0ms chapter turn if the chapter was already prefetched!
+        val cached = if (activeEngineMode != EngineMode.WEBVIEW) prefetchedChapters.remove(safeIdx) else null
+        if (cached != null) {
+            showLoading(false)
             currentChapterIdx = safeIdx
-            currentChapterData = ch
-            engineView?.setChapterContent(sp, charOffset, goToLastPage)
-            prefetchNextChapterAsync(safeIdx + 1)
+            currentChapterData = cached.data
+            engineView?.setChapterContent(cached.spanned, charOffset, goToLastPage, highlightQuery)
+            prefetchAdjacentChapters(safeIdx)
+            if (continueTts && ttsSpeaking) {
+                mainHandler.removeCallbacks(ttsContinueRunnable)
+                mainHandler.postDelayed(ttsContinueRunnable, 250L)
+            }
             return
         }
+
         app.ioExecutor.execute {
             val ch = p.readChapter(safeIdx)
             val spanned = if (activeEngineMode != EngineMode.WEBVIEW) parseChapterSpanned(ch) else null
 
             mainHandler.post {
+                if (chapterLoadSeq.get() != seq || isFinishing || isDestroyed) return@post
+                showLoading(false)
                 currentChapterIdx = safeIdx
                 currentChapterData = ch
                 if (activeEngineMode == EngineMode.WEBVIEW) {
                     webViewHost?.renderChapterHtml(ch.html)
                     val prog = p.estimateProgress(safeIdx, 0, 1)
-                    updateStatus(safeIdx, p.chapterCount, prog, "${ch.title}  ·  Ch ${safeIdx + 1}/${p.chapterCount}")
+                    updateStatus(safeIdx, p.chapterCount, prog, "${ch.title}  ·  Ch ${safeIdx + 1}/${p.chapterCount}", remainingChars = -1)
                     scheduleSave()
                 } else if (spanned != null) {
-                    engineView?.setChapterContent(spanned, charOffset, goToLastPage)
-                    prefetchNextChapterAsync(safeIdx + 1)
+                    engineView?.setChapterContent(spanned, charOffset, goToLastPage, highlightQuery)
+                    prefetchAdjacentChapters(safeIdx)
+                    if (continueTts && ttsSpeaking) {
+                        mainHandler.removeCallbacks(ttsContinueRunnable)
+                        mainHandler.postDelayed(ttsContinueRunnable, 250L)
+                    }
                 }
             }
         }
@@ -544,7 +726,9 @@ class ReaderActivity : Activity() {
 
     private fun parseChapterSpanned(ch: ChapterData): CharSequence {
         val theme = app.prefs.effectiveTheme(this)
-        val maxImgW = (resources.displayMetrics.widthPixels - UiUtils.dp(this, app.prefs.marginHorizontalDp * 2f)).coerceAtLeast(240)
+        val dm = resources.displayMetrics
+        val maxImgW = (dm.widthPixels - UiUtils.dp(this, app.prefs.marginHorizontalDp * 2f)).coerceAtLeast(240)
+        val maxImgH = (dm.heightPixels - UiUtils.dp(this, app.prefs.marginVerticalDp * 2f + 60f)).coerceAtLeast(320)
         return HtmlLiteParser.parse(
             ch.html,
             HtmlLiteParser.ParseOptions(
@@ -556,34 +740,40 @@ class ReaderActivity : Activity() {
                 maxImageWidthPx = maxImgW,
                 lowRam = app.prefs.lowRamMode,
                 resourceLoader = ch.resourceLoader,
-                imageKeyResolver = ch.imageKeyResolver
+                imageKeyResolver = ch.imageKeyResolver,
+                maxImageHeightPx = maxImgH
             )
         )
     }
 
-    private fun prefetchNextChapterAsync(nextIdx: Int) {
+    private fun prefetchAdjacentChapters(centerIdx: Int) {
         val p = parser ?: return
         if (app.prefs.lowRamMode || activeEngineMode == EngineMode.WEBVIEW) return
-        if (nextIdx >= p.chapterCount || prefetchedChapterIdx == nextIdx) return
-        app.ioExecutor.execute {
-            try {
-                val ch = p.readChapter(nextIdx)
-                // Only prefetch text-light chapters so RAM stays minimal on budget devices
-                if (ch.html.length <= 160_000) {
-                    val sp = parseChapterSpanned(ch)
-                    prefetchedChapterIdx = nextIdx
-                    prefetchedChapterData = ch
-                    prefetchedSpanned = sp
-                }
-            } catch (_: Throwable) {}
+        // Prune chapters further than 1 away so memory stays tiny
+        val keep = setOf(centerIdx - 1, centerIdx + 1)
+        prefetchedChapters.keys.removeAll { it !in keep }
+
+        val targets = listOf(centerIdx + 1, centerIdx - 1)
+        for (idx in targets) {
+            if (idx !in 0 until p.chapterCount || prefetchedChapters.containsKey(idx)) continue
+            app.ioExecutor.execute {
+                try {
+                    val ch = p.readChapter(idx)
+                    if (ch.html.length <= 180_000) {
+                        val sp = parseChapterSpanned(ch)
+                        prefetchedChapters[idx] = PrefetchedChapter(ch, sp)
+                    }
+                } catch (_: Throwable) {}
+            }
         }
     }
 
-    private fun goNextChapter() {
+    private fun goNextChapter(continueTts: Boolean = false) {
         val p = parser ?: return
         if (currentChapterIdx < p.chapterCount - 1) {
-            loadChapterAsync(currentChapterIdx + 1, 0, false)
+            loadChapterAsync(currentChapterIdx + 1, 0, false, continueTts = continueTts)
         } else {
+            if (ttsSpeaking) stopReadAloud()
             Toast.makeText(this, "End of book", Toast.LENGTH_SHORT).show()
         }
     }
@@ -614,15 +804,31 @@ class ReaderActivity : Activity() {
         }
     }
 
-    private fun updateStatus(chIdx: Int, chCount: Int, globalProgress: Float, leftText: String) {
-        val pct = (globalProgress * 100f).toInt().coerceIn(0, 100)
-        // Dirty-check avoids triggering full TextView requestLayout() when text hasn't changed!
+    private fun updateStatus(chIdx: Int, chCount: Int, globalProgress: Float, leftText: String, remainingChars: Int) {
+        lastGlobalProgress = globalProgress.coerceIn(0f, 1f)
+        val pct = (lastGlobalProgress * 100f).toInt().coerceIn(0, 100)
+
+        // Update thin reading progress bar width
+        if (app.prefs.showProgressBar) {
+            val totalW = progressTrack.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val targetW = (totalW * lastGlobalProgress).toInt().coerceIn(0, totalW)
+            val lp = progressFill.layoutParams
+            if (lp.width != targetW) {
+                lp.width = targetW
+                progressFill.layoutParams = lp
+            }
+        }
+
         if (leftText != lastStatusLeft) {
             lastStatusLeft = leftText
             statusLeft.text = leftText
         }
-        val rightText = buildString(24) {
+        val rightText = buildString(36) {
             append(pct).append('%')
+            if (app.prefs.showTimeRemaining && remainingChars >= 0) {
+                val mins = ((remainingChars / 1150f) + 0.5f).toInt().coerceAtLeast(1)
+                append(" · ~").append(mins).append("m")
+            }
             if (app.prefs.showClock) append(" · ").append(timeFormat.format(Date()))
             if (app.prefs.showBattery) {
                 val batt = getBatteryPercent()
@@ -635,7 +841,7 @@ class ReaderActivity : Activity() {
         }
         if (hudVisible) {
             bottomChapterLabel.text = leftText
-            bottomSeek.progress = (globalProgress * 1000f).toInt().coerceIn(0, 1000)
+            bottomSeek.progress = (lastGlobalProgress * 1000f).toInt().coerceIn(0, 1000)
             bottomPctLabel.text = "$pct%"
         }
     }
@@ -663,6 +869,9 @@ class ReaderActivity : Activity() {
             return
         }
         hudVisible = !hudVisible
+        val theme = app.prefs.effectiveTheme(this)
+        UiUtils.applyImmersiveMode(this, app.prefs.immersiveFullscreen && !hudVisible, theme)
+
         if (hudVisible) {
             bottomChapterLabel.text = lastStatusLeft
             val p = parser
@@ -672,15 +881,47 @@ class ReaderActivity : Activity() {
             } else p?.estimateProgress(currentChapterIdx, currentCharOffset, currentChapterLen) ?: 0f
             bottomSeek.progress = (prog * 1000f).toInt().coerceIn(0, 1000)
             bottomPctLabel.text = "${(prog * 100f).toInt().coerceIn(0, 100)}%"
+            showOverlayAnimated(topOverlay, fromTop = true)
+            showOverlayAnimated(bottomOverlay, fromTop = false)
+        } else {
+            hideOverlayAnimated(topOverlay, toTop = true)
+            hideOverlayAnimated(bottomOverlay, toTop = false)
         }
-        topOverlay.visibility = if (hudVisible) View.VISIBLE else View.GONE
-        bottomOverlay.visibility = if (hudVisible) View.VISIBLE else View.GONE
+    }
+
+    private fun showOverlayAnimated(v: View, fromTop: Boolean) {
+        v.animate().cancel()
+        v.visibility = View.VISIBLE
+        if (app.prefs.lowRamMode) {
+            v.alpha = 1f
+            v.translationY = 0f
+            return
+        }
+        v.alpha = 0f
+        v.translationY = if (fromTop) -UiUtils.dpF(this, 18f) else UiUtils.dpF(this, 18f)
+        v.animate().alpha(1f).translationY(0f).setDuration(140L).start()
+    }
+
+    private fun hideOverlayAnimated(v: View, toTop: Boolean) {
+        v.animate().cancel()
+        if (app.prefs.lowRamMode) {
+            v.visibility = View.GONE
+            return
+        }
+        val targetY = if (toTop) -UiUtils.dpF(this, 14f) else UiUtils.dpF(this, 14f)
+        v.animate().alpha(0f).translationY(targetY).setDuration(120L).withEndAction {
+            if (!hudVisible) v.visibility = View.GONE
+        }.start()
     }
 
     private fun hideHud() {
+        dismissStyleSheet()
         hudVisible = false
+        topOverlay.animate().cancel()
+        bottomOverlay.animate().cancel()
         topOverlay.visibility = View.GONE
         bottomOverlay.visibility = View.GONE
+        UiUtils.applyImmersiveMode(this, app.prefs.immersiveFullscreen, app.prefs.effectiveTheme(this))
     }
 
     private fun scheduleSave() {
@@ -688,32 +929,136 @@ class ReaderActivity : Activity() {
         mainHandler.postDelayed(saveRunnable, 350L)
     }
 
-    private fun persistProgress() {
+    private fun persistProgressAsync() {
         val b = book ?: return
+        val chIdx = currentChapterIdx
+        val charOff = currentCharOffset
         val progress = when (b.format) {
             BookFormat.PDF -> {
                 val cnt = (pdfView?.pageCount ?: 1).coerceAtLeast(1)
-                if (cnt > 1) currentChapterIdx.toFloat() / (cnt - 1) else 1f
+                if (cnt > 1) chIdx.toFloat() / (cnt - 1) else 1f
             }
             BookFormat.CBZ -> {
                 val cnt = (cbzView?.pageCount ?: 1).coerceAtLeast(1)
-                if (cnt > 1) currentChapterIdx.toFloat() / (cnt - 1) else 1f
+                if (cnt > 1) chIdx.toFloat() / (cnt - 1) else 1f
             }
-            else -> parser?.estimateProgress(currentChapterIdx, currentCharOffset, currentChapterLen) ?: b.progress
+            else -> parser?.estimateProgress(chIdx, charOff, currentChapterLen) ?: b.progress
         }
         val chCount = when (b.format) {
             BookFormat.PDF -> pdfView?.pageCount ?: 1
             BookFormat.CBZ -> cbzView?.pageCount ?: 1
             else -> parser?.chapterCount ?: b.chapterCount
         }
-        app.db.updateProgress(b.id, currentChapterIdx, currentCharOffset, progress, chCount)
+        app.ioExecutor.execute {
+            runCatching { app.db.updateProgress(b.id, chIdx, charOff, progress, chCount) }
+        }
+    }
+
+    // --- OFFLINE TEXT-TO-SPEECH (READ ALOUD) ---
+    private fun toggleReadAloud() {
+        if (ttsSpeaking) {
+            stopReadAloud()
+            Toast.makeText(this, "Read Aloud paused", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (tts == null) {
+            tts = TextToSpeech(this) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            mainHandler.post {
+                                if (!ttsSpeaking || isFinishing || isDestroyed) return@post
+                                ttsChunkIdx++
+                                if (ttsChunkIdx < ttsChunks.size) {
+                                    speakCurrentChunk()
+                                } else {
+                                    goNextChapter(continueTts = true)
+                                }
+                            }
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            mainHandler.post { stopReadAloud() }
+                        }
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            mainHandler.post { stopReadAloud() }
+                        }
+                    })
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) startSpeakingFromCurrentPosition()
+                    }
+                } else {
+                    mainHandler.post {
+                        ttsReady = false
+                        runCatching { tts?.shutdown() }
+                        tts = null
+                        Toast.makeText(this, "Text-to-Speech engine not available on this device.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        } else if (ttsReady) {
+            startSpeakingFromCurrentPosition()
+        }
+    }
+
+    private fun startSpeakingFromCurrentPosition() {
+        val raw = engineView?.getPlainTextFromCurrentPosition()
+            ?: currentChapterData?.let { HtmlLiteParser.stripToPlainText(it.html) }
+            ?: ""
+        if (raw.isBlank()) {
+            Toast.makeText(this, "No text to read in this chapter.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        ttsChunks = splitTtsChunks(raw, 900)
+        ttsChunkIdx = 0
+        ttsSpeaking = true
+        tts?.setSpeechRate(app.prefs.ttsSpeed)
+        ttsBtn?.imageTintList = ColorStateList.valueOf(app.prefs.effectiveTheme(this).accent)
+        hideHud()
+        Toast.makeText(this, "Read Aloud started (${String.format("%.2f×", app.prefs.ttsSpeed)})", Toast.LENGTH_SHORT).show()
+        speakCurrentChunk()
+    }
+
+    private fun speakCurrentChunk() {
+        val chunk = ttsChunks.getOrNull(ttsChunkIdx) ?: return
+        tts?.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, "pl_tts_$ttsChunkIdx")
+    }
+
+    private fun stopReadAloud() {
+        ttsSpeaking = false
+        mainHandler.removeCallbacks(ttsContinueRunnable)
+        tts?.stop()
+        ttsBtn?.imageTintList = ColorStateList.valueOf(app.prefs.effectiveTheme(this).text)
+    }
+
+    private fun splitTtsChunks(text: String, maxLen: Int): List<String> {
+        val out = ArrayList<String>()
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val end = (i + maxLen).coerceAtMost(n)
+            if (end == n) {
+                out.add(text.substring(i, end).trim())
+                break
+            }
+            var split = text.lastIndexOf('.', end)
+            if (split <= i + maxLen / 3) split = text.lastIndexOf('\n', end)
+            if (split <= i + maxLen / 3) split = text.lastIndexOf(' ', end)
+            val cut = if (split > i) split + 1 else end
+            val part = text.substring(i, cut).trim()
+            if (part.isNotEmpty()) out.add(part)
+            i = cut
+        }
+        return out
     }
 
     private fun toggleOrAddBookmark() {
         val b = book ?: return
         val label = when (b.format) {
             BookFormat.PDF, BookFormat.CBZ -> "Page ${currentChapterIdx + 1}"
-            else -> "${parser?.chapterTitle(currentChapterIdx) ?: "Ch ${currentChapterIdx + 1}"} · ${(bottomSeek.progress / 10)}%"
+            else -> "${parser?.chapterTitle(currentChapterIdx) ?: "Ch ${currentChapterIdx + 1}"} · ${(lastGlobalProgress * 100f).toInt()}%"
         }
         app.db.addBookmark(Bookmark(bookId = b.id, chapterIndex = currentChapterIdx, charOffset = currentCharOffset, label = label))
         bookmarkBtn.setImageResource(R.drawable.ic_bookmark)
@@ -788,8 +1133,14 @@ class ReaderActivity : Activity() {
 
     private fun showSearchDialog() {
         val p = parser ?: return
-        val input = EditText(this).apply { hint = "Search text in book…" }
-        UiUtils.themedDialog(this, app.prefs.effectiveTheme(this))
+        val theme = app.prefs.effectiveTheme(this)
+        val input = EditText(this).apply {
+            hint = "Search text in book…"
+            setTextColor(theme.text)
+            setHintTextColor(theme.muted)
+            backgroundTintList = ColorStateList.valueOf(theme.accent)
+        }
+        UiUtils.themedDialog(this, theme)
             .setTitle("Search in Book")
             .setView(input)
             .setPositiveButton("Search") { _, _ ->
@@ -807,7 +1158,11 @@ class ReaderActivity : Activity() {
                                 .setTitle("${hits.size} Matches for \"$q\"")
                                 .setItems(labels) { _, which ->
                                     val h = hits[which]
-                                    loadChapterAsync(h.chapterIndex, h.charOffset, false)
+                                    if (h.chapterIndex == currentChapterIdx && activeEngineMode != EngineMode.WEBVIEW) {
+                                        engineView?.highlightSearchMatch(q, h.charOffset)
+                                    } else {
+                                        loadChapterAsync(h.chapterIndex, h.charOffset, false, highlightQuery = q)
+                                    }
                                 }
                                 .show()
                         }
@@ -820,12 +1175,12 @@ class ReaderActivity : Activity() {
 
     private fun showStyleSheet() {
         dismissStyleSheet()
-        val theme = app.prefs.theme
+        bottomOverlay.visibility = View.GONE
+        val theme = app.prefs.effectiveTheme(this)
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(theme.surface)
-            elevation = UiUtils.dpF(this@ReaderActivity, 10f)
-            setPadding(UiUtils.dp(this@ReaderActivity, 18f), UiUtils.dp(this@ReaderActivity, 14f), UiUtils.dp(this@ReaderActivity, 18f), UiUtils.dp(this@ReaderActivity, 18f))
+            setPadding(UiUtils.dp(this@ReaderActivity, 18f), UiUtils.dp(this@ReaderActivity, 14f), UiUtils.dp(this@ReaderActivity, 18f), UiUtils.dp(this@ReaderActivity, 20f))
         }
 
         // Header + close
@@ -873,7 +1228,7 @@ class ReaderActivity : Activity() {
                     }
                     app.prefs.engineMode = mode
                     activeEngineMode = mode
-                    attachTextEngineView(if (app.prefs.showStatusStrip) UiUtils.dp(this@ReaderActivity, 18f) else 0)
+                    attachTextEngineView(if (app.prefs.showStatusStrip) UiUtils.dp(this@ReaderActivity, 22f) else UiUtils.dp(this@ReaderActivity, 4f))
                     loadChapterAsync(currentChapterIdx, currentCharOffset, false)
                     showStyleSheet()
                 }
@@ -881,11 +1236,11 @@ class ReaderActivity : Activity() {
         }
         sheet.addView(engineRow)
 
-        // Theme Swatches
+        // Theme Swatches (instant live in-place switching — zero recreate!)
         sheet.addView(sheetLabel("THEME", theme))
         val themeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for (t in ReadingTheme.entries) {
-            val active = app.prefs.theme == t
+            val active = theme == t
             themeRow.addView(TextView(this).apply {
                 text = "Aa"
                 textSize = 12f
@@ -896,10 +1251,11 @@ class ReaderActivity : Activity() {
                     rightMargin = UiUtils.dp(this@ReaderActivity, 5f)
                 }
                 setOnClickListener {
+                    app.prefs.followSystemDark = false
                     app.prefs.theme = t
                     if (t.isDark) app.prefs.preferredDarkTheme = t else app.prefs.preferredLightTheme = t
-                    applyWindowFlags()
-                    recreateWithState()
+                    applyThemeLive()
+                    showStyleSheet()
                 }
             })
         }
@@ -933,41 +1289,136 @@ class ReaderActivity : Activity() {
         }
         sheet.addView(fontRow)
 
-        // Font Size slider
-        sheet.addView(sheetLabel("SIZE (${String.format("%.1f", app.prefs.fontSizeSp)} sp)", theme))
+        // Font Size slider (updates label in-place without tearing down the sheet!)
+        val sizeLabel = sheetLabel("SIZE (${String.format("%.1f", app.prefs.fontSizeSp)} sp)", theme)
+        sheet.addView(sizeLabel)
         val sizeBar = SeekBar(this).apply {
             max = 24
             progress = (app.prefs.fontSizeSp - 12f).toInt().coerceIn(0, 24)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     if (fromUser) {
-                        app.prefs.fontSizeSp = 12f + p
+                        val spVal = 12f + p
+                        app.prefs.fontSizeSp = spVal
+                        sizeLabel.text = "SIZE (${String.format("%.1f", spVal)} sp)"
                         applyLiveStyle()
                     }
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) { showStyleSheet() }
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
         sheet.addView(sizeBar)
 
-        // Line Spacing slider
-        sheet.addView(sheetLabel("LINE SPACING (${String.format("%.2f", app.prefs.lineSpacingMult)}×)", theme))
+        // Line Spacing slider (live in-place)
+        val lineLabel = sheetLabel("LINE SPACING (${String.format("%.2f", app.prefs.lineSpacingMult)}×)", theme)
+        sheet.addView(lineLabel)
         val lineBar = SeekBar(this).apply {
             max = 11
             progress = ((app.prefs.lineSpacingMult - 1.1f) * 10f).toInt().coerceIn(0, 11)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     if (fromUser) {
-                        app.prefs.lineSpacingMult = 1.1f + p * 0.1f
+                        val mult = 1.1f + p * 0.1f
+                        app.prefs.lineSpacingMult = mult
+                        lineLabel.text = "LINE SPACING (${String.format("%.2f", mult)}×)"
                         applyLiveStyle()
                     }
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) { showStyleSheet() }
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
         sheet.addView(lineBar)
+
+        // Horizontal Margins slider (live in-place)
+        val marginLabel = sheetLabel("MARGINS (${app.prefs.marginHorizontalDp} dp)", theme)
+        sheet.addView(marginLabel)
+        val marginBar = SeekBar(this).apply {
+            max = 40
+            progress = (app.prefs.marginHorizontalDp - 8).coerceIn(0, 40)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val m = 8 + p
+                        app.prefs.marginHorizontalDp = m
+                        marginLabel.text = "MARGINS ($m dp)"
+                        applyLiveStyle()
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        sheet.addView(marginBar)
+
+        // Brightness slider (live in-place)
+        val curBright = if (app.prefs.screenBrightness in 0.02f..1f) (app.prefs.screenBrightness * 100f).toInt() else 50
+        val brightLabel = sheetLabel("BRIGHTNESS ($curBright%)", theme)
+        sheet.addView(brightLabel)
+        val brightBar = SeekBar(this).apply {
+            max = 97
+            progress = (curBright - 3).coerceIn(0, 97)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val pct = 3 + p
+                        val bVal = pct / 100f
+                        app.prefs.screenBrightness = bVal
+                        window.attributes = window.attributes.apply { screenBrightness = bVal }
+                        brightLabel.text = "BRIGHTNESS ($pct%)"
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        sheet.addView(brightBar)
+
+        // Auto-Scroll Speed slider (live in-place)
+        val speedLabel = sheetLabel("AUTO-SCROLL SPEED (${app.prefs.autoScrollSpeedPxPerSec} px/s)", theme)
+        sheet.addView(speedLabel)
+        val speedBar = SeekBar(this).apply {
+            max = 205
+            progress = (app.prefs.autoScrollSpeedPxPerSec - 15).coerceIn(0, 205)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val spd = 15 + p
+                        app.prefs.autoScrollSpeedPxPerSec = spd
+                        speedLabel.text = "AUTO-SCROLL SPEED ($spd px/s)"
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        sheet.addView(speedBar)
+
+        // Read Aloud (TTS) Speed presets
+        sheet.addView(sheetLabel("READ ALOUD SPEED", theme))
+        val ttsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val speeds = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f)
+        for (sp in speeds) {
+            val sel = kotlin.math.abs(app.prefs.ttsSpeed - sp) < 0.06f
+            ttsRow.addView(TextView(this).apply {
+                text = "${sp}×"
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setTextColor(if (sel) Color.WHITE else theme.text)
+                background = UiUtils.roundedBg(if (sel) theme.accent else theme.bg, 8f, this@ReaderActivity, if (sel) 0 else theme.divider, 1f)
+                setPadding(0, UiUtils.dp(this@ReaderActivity, 6f), 0, UiUtils.dp(this@ReaderActivity, 6f))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = UiUtils.dp(this@ReaderActivity, 4f)
+                }
+                setOnClickListener {
+                    app.prefs.ttsSpeed = sp
+                    tts?.setSpeechRate(sp)
+                    showStyleSheet()
+                }
+            })
+        }
+        sheet.addView(ttsRow)
 
         // Toggle Chips Row
         val toggleRow = LinearLayout(this).apply {
@@ -988,6 +1439,7 @@ class ReaderActivity : Activity() {
         })
         toggleRow.addView(toggleChip("Indent", app.prefs.firstLineIndent, theme) {
             app.prefs.firstLineIndent = !app.prefs.firstLineIndent
+            prefetchedChapters.clear()
             loadChapterAsync(currentChapterIdx, currentCharOffset, false)
             showStyleSheet()
         })
@@ -996,13 +1448,32 @@ class ReaderActivity : Activity() {
             applyLiveStyle()
             showStyleSheet()
         })
+        toggleRow.addView(toggleChip("Full", app.prefs.immersiveFullscreen, theme) {
+            app.prefs.immersiveFullscreen = !app.prefs.immersiveFullscreen
+            applyWindowFlags()
+            showStyleSheet()
+        })
         sheet.addView(toggleRow)
 
+        val maxSheetH = (resources.displayMetrics.heightPixels * 0.72f).toInt()
         val scrollWrap = ScrollView(this).apply {
+            setBackgroundColor(theme.surface)
+            elevation = UiUtils.dpF(this@ReaderActivity, 12f)
+            isVerticalScrollBarEnabled = true
             addView(sheet)
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
         }
-        // Keep handle to outer wrapper via LinearLayout tag
+        scrollWrap.addOnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
+            if (bottom - top > maxSheetH) {
+                v.post {
+                    val lp = v.layoutParams as? FrameLayout.LayoutParams ?: return@post
+                    if (lp.height != maxSheetH) {
+                        lp.height = maxSheetH
+                        v.layoutParams = lp
+                    }
+                }
+            }
+        }
         styleSheet = sheet
         sheet.tag = scrollWrap
         root.addView(scrollWrap)
@@ -1020,13 +1491,13 @@ class ReaderActivity : Activity() {
     private fun toggleChip(label: String, active: Boolean, theme: ReadingTheme, onClick: () -> Unit): TextView =
         TextView(this).apply {
             text = label
-            textSize = 11.5f
+            textSize = 11f
             gravity = Gravity.CENTER
             setTextColor(if (active) Color.WHITE else theme.text)
             background = UiUtils.roundedBg(if (active) theme.accent else theme.bg, 8f, this@ReaderActivity, if (active) 0 else theme.divider, 1f)
             setPadding(0, UiUtils.dp(this@ReaderActivity, 7f), 0, UiUtils.dp(this@ReaderActivity, 7f))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = UiUtils.dp(this@ReaderActivity, 5f)
+                rightMargin = UiUtils.dp(this@ReaderActivity, 4f)
             }
             setOnClickListener { onClick() }
         }
@@ -1036,6 +1507,11 @@ class ReaderActivity : Activity() {
         val wrap = ss.tag as? View ?: ss
         root.removeView(wrap)
         styleSheet = null
+        if (hudVisible) {
+            bottomOverlay.visibility = View.VISIBLE
+            bottomOverlay.alpha = 1f
+            bottomOverlay.translationY = 0f
+        }
     }
 
     private fun applyLiveStyle() {
@@ -1044,11 +1520,6 @@ class ReaderActivity : Activity() {
         } else {
             engineView?.applyStyleChanges(preserveReadingPosition = true)
         }
-    }
-
-    private fun recreateWithState() {
-        persistProgress()
-        recreate()
     }
 
     private fun pickCustomFont() {
@@ -1111,25 +1582,43 @@ class ReaderActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        applyWindowFlags()
+        val curTheme = app.prefs.effectiveTheme(this)
+        if (appliedTheme != null && appliedTheme != curTheme) {
+            applyThemeLive()
+        } else {
+            applyWindowFlags()
+            if (appliedCbzRtl != app.prefs.cbzRtlMode && book?.format == BookFormat.CBZ) {
+                appliedCbzRtl = app.prefs.cbzRtlMode
+                topEnginePill.text = engineBadgeText()
+                rebuildActionRow(curTheme)
+            }
+        }
         // If user switched engine inside SettingsActivity, apply immediately
         if (isTextFormat() && parser != null && app.prefs.engineMode != activeEngineMode) {
             activeEngineMode = app.prefs.engineMode
-            attachTextEngineView(if (app.prefs.showStatusStrip) UiUtils.dp(this, 18f) else 0)
+            attachTextEngineView(if (app.prefs.showStatusStrip) UiUtils.dp(this, 22f) else UiUtils.dp(this, 4f))
             loadChapterAsync(currentChapterIdx, currentCharOffset, false)
         }
         statusStrip.visibility = if (app.prefs.showStatusStrip) View.VISIBLE else View.GONE
+        progressTrack.visibility = if (app.prefs.showProgressBar) View.VISIBLE else View.GONE
+        lastStatusRight = ""
+        val remChars = if (isTextFormat()) (currentChapterLen - currentCharOffset).coerceAtLeast(0) else -1
+        updateStatus(currentChapterIdx, parser?.chapterCount ?: 1, lastGlobalProgress, lastStatusLeft, remChars)
     }
 
     override fun onPause() {
         super.onPause()
         mainHandler.removeCallbacks(saveRunnable)
-        persistProgress()
+        persistProgressAsync()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        stopReadAloud()
+        tts?.shutdown()
+        tts = null
         mainHandler.removeCallbacksAndMessages(null)
+        prefetchedChapters.clear()
         webViewHost?.release()
         pdfView?.release()
         cbzView?.release()

@@ -27,7 +27,8 @@ import org.paperlight.reader.data.CoverCache
  * Clean-room Modern Rich HTML/XHTML -> Spanned converter.
  *
  * Designed specifically to beat WebView on 2 GB RAM devices while delivering crisp editorial formatting:
- * - Single linear scan (zero DOM tree allocation!).
+ * - Single linear scan with buffered text runs (zero DOM tree allocation, zero per-char gap-buffer churn).
+ * - Zero-regex attribute and HTML entity scanning.
  * - Supports headings, drop-caps, blockquotes, code blocks, nested lists, horizontal rules,
  *   clean table formatting, figure captions, mark highlights, sub/sup/strike, accent links,
  *   and downsampled RGB_565 inline images tagged with their book-wide image key for long-press Gallery opening.
@@ -43,7 +44,8 @@ object HtmlLiteParser {
         val maxImageWidthPx: Int,
         val lowRam: Boolean,
         val resourceLoader: ((String) -> ByteArray?)? = null,
-        val imageKeyResolver: ((String) -> String)? = null
+        val imageKeyResolver: ((String) -> String)? = null,
+        val maxImageHeightPx: Int = 0
     )
 
     private class SpanMark(val tag: String, val start: Int)
@@ -51,6 +53,7 @@ object HtmlLiteParser {
     fun parse(rawHtml: String, opts: ParseOptions): SpannableStringBuilder {
         val ssb = SpannableStringBuilder()
         val marks = ArrayList<SpanMark>(24)
+        val textBuf = StringBuilder(256)
 
         val bodyStart = findBodyStart(rawHtml)
         val bodyEnd = findBodyEnd(rawHtml, bodyStart)
@@ -66,6 +69,7 @@ object HtmlLiteParser {
         var inTableCell = false
         var cellIndexInRow = 0
         val highlightColor = Color.argb(72, Color.red(opts.accentColor), Color.green(opts.accentColor), Color.blue(opts.accentColor))
+        val effectiveMaxImgH = if (opts.maxImageHeightPx > 0) opts.maxImageHeightPx else (opts.maxImageWidthPx * 1.45f).toInt().coerceAtLeast(360)
 
         fun ensureBlockBreak(addExtraParaGap: Boolean = true) {
             if (ssb.isEmpty()) {
@@ -88,8 +92,9 @@ object HtmlLiteParser {
             lastWasSpace = true
         }
 
-        fun appendText(chunk: String) {
-            if (chunk.isEmpty() || skipDepth > 0) return
+        fun appendText(startIdx: Int, endIdx: Int) {
+            if (endIdx <= startIdx || skipDepth > 0) return
+            val chunk = rawHtml.substring(startIdx, endIdx)
             val decoded = decodeEntities(chunk)
             if (inPre) {
                 ssb.append(decoded)
@@ -97,32 +102,38 @@ object HtmlLiteParser {
                 lastWasNewline = decoded.endsWith('\n')
                 return
             }
-            for (ch in decoded) {
+            textBuf.setLength(0)
+            val dLen = decoded.length
+            for (k in 0 until dLen) {
+                val ch = decoded[k]
                 if (ch.isWhitespace() || ch == '\u00A0') {
                     if (ch == '\u00A0') {
-                        ssb.append(' ')
+                        textBuf.append(' ')
                         lastWasSpace = false
                         lastWasNewline = false
                     } else if (!lastWasSpace && !lastWasNewline) {
-                        ssb.append(' ')
+                        textBuf.append(' ')
                         lastWasSpace = true
                     }
                 } else {
-                    ssb.append(ch)
+                    textBuf.append(ch)
                     lastWasSpace = false
                     lastWasNewline = false
                 }
+            }
+            if (textBuf.isNotEmpty()) {
+                ssb.append(textBuf)
             }
         }
 
         while (i < bodyEnd) {
             val lt = rawHtml.indexOf('<', i)
             if (lt < 0 || lt >= bodyEnd) {
-                appendText(rawHtml.substring(i, bodyEnd))
+                appendText(i, bodyEnd)
                 break
             }
             if (lt > i) {
-                appendText(rawHtml.substring(i, lt))
+                appendText(i, lt)
             }
             if (rawHtml.startsWith("<!--", lt)) {
                 val endC = rawHtml.indexOf("-->", lt + 4)
@@ -132,7 +143,7 @@ object HtmlLiteParser {
             if (rawHtml.startsWith("<![CDATA[", lt)) {
                 val endC = rawHtml.indexOf("]]>", lt + 9)
                 if (endC >= 0) {
-                    appendText(rawHtml.substring(lt + 9, endC))
+                    appendText(lt + 9, endC)
                     i = endC + 3
                 } else i = bodyEnd
                 continue
@@ -141,11 +152,13 @@ object HtmlLiteParser {
             if (gt < 0 || gt >= bodyEnd) break
             val tagBody = rawHtml.substring(lt + 1, gt).trim()
             i = gt + 1
-            if (tagBody.isEmpty() || tagBody.startsWith("?") || tagBody.startsWith("!")) continue
+            if (tagBody.isEmpty() || tagBody[0] == '?' || tagBody[0] == '!') continue
 
-            val isClose = tagBody.startsWith("/")
-            val isSelfClose = tagBody.endsWith("/")
-            val inner = tagBody.removePrefix("/").removeSuffix("/").trim()
+            val isClose = tagBody[0] == '/'
+            val isSelfClose = tagBody[tagBody.length - 1] == '/'
+            val innerStart = if (isClose) 1 else 0
+            val innerEnd = if (isSelfClose && tagBody.length > innerStart) tagBody.length - 1 else tagBody.length
+            val inner = tagBody.substring(innerStart, innerEnd).trim()
             val spaceIdx = inner.indexOfFirst { it.isWhitespace() }
             val tag = (if (spaceIdx >= 0) inner.substring(0, spaceIdx) else inner).lowercase()
             val attrs = if (spaceIdx >= 0 && !isClose) inner.substring(spaceIdx + 1) else ""
@@ -184,7 +197,7 @@ object HtmlLiteParser {
                                     val bmp = CoverCache.decodeDownsampledBytes(
                                         bytes,
                                         reqWidth = opts.maxImageWidthPx.coerceAtLeast(280),
-                                        reqHeight = (opts.maxImageWidthPx * 1.45f).toInt().coerceAtLeast(360),
+                                        reqHeight = effectiveMaxImgH.coerceAtLeast(360),
                                         lowRam = opts.lowRam
                                     )
                                     if (bmp != null) {
@@ -193,7 +206,7 @@ object HtmlLiteParser {
                                         val isPos = ssb.length
                                         ssb.append("\uFFFC")
                                         ssb.setSpan(
-                                            ScaledBitmapSpan(bmp, opts.maxImageWidthPx, imgKey),
+                                            ScaledBitmapSpan(bmp, opts.maxImageWidthPx, effectiveMaxImgH, imgKey),
                                             isPos, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                                         )
                                         ssb.setSpan(
@@ -393,22 +406,43 @@ object HtmlLiteParser {
         var i = findBodyStart(rawHtml)
         val end = findBodyEnd(rawHtml, i)
         var skip = 0
+        var lastSpace = true
+        fun appendNormalized(text: String) {
+            val decoded = decodeEntities(text)
+            for (k in 0 until decoded.length) {
+                val c = decoded[k]
+                if (c.isWhitespace() || c == '\u00A0') {
+                    if (!lastSpace) {
+                        sb.append(' ')
+                        lastSpace = true
+                    }
+                } else {
+                    sb.append(c)
+                    lastSpace = false
+                }
+            }
+        }
         while (i < end) {
             val lt = rawHtml.indexOf('<', i)
             if (lt < 0 || lt >= end) {
-                if (skip == 0) sb.append(decodeEntities(rawHtml.substring(i, end)))
+                if (skip == 0) appendNormalized(rawHtml.substring(i, end))
                 break
             }
-            if (lt > i && skip == 0) sb.append(decodeEntities(rawHtml.substring(i, lt)))
+            if (lt > i && skip == 0) appendNormalized(rawHtml.substring(i, lt))
             val gt = rawHtml.indexOf('>', lt + 1)
             if (gt < 0) break
             val t = rawHtml.substring(lt + 1, gt).trim().lowercase()
             if (t.startsWith("script") || t.startsWith("style")) skip++
             else if (t.startsWith("/script") || t.startsWith("/style")) skip = (skip - 1).coerceAtLeast(0)
-            else if (t.startsWith("p") || t.startsWith("br") || t.startsWith("div") || t.startsWith("h")) sb.append(' ')
+            else if (t.startsWith("p") || t.startsWith("br") || t.startsWith("div") || t.startsWith("h") || t.startsWith("li")) {
+                if (!lastSpace) {
+                    sb.append(' ')
+                    lastSpace = true
+                }
+            }
             i = gt + 1
         }
-        return sb.toString().replace(Regex("\\s+"), " ").trim()
+        return sb.toString().trim()
     }
 
     private fun findBodyStart(html: String): Int {
@@ -423,10 +457,43 @@ object HtmlLiteParser {
         return if (idx >= 0) idx else html.length
     }
 
+    /** Zero-regex linear HTML attribute extractor. */
     private fun extractAttr(attrs: String, name: String): String? {
-        val pattern = Regex("""(?i)\b${Regex.escape(name)}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
-        val m = pattern.find(attrs) ?: return null
-        return m.groups[1]?.value ?: m.groups[2]?.value ?: m.groups[3]?.value
+        val len = attrs.length
+        val nLen = name.length
+        var i = 0
+        while (i < len) {
+            while (i < len && attrs[i].isWhitespace()) i++
+            if (i + nLen >= len) return null
+            val keyStart = i
+            while (i < len && attrs[i] != '=' && !attrs[i].isWhitespace()) i++
+            val keyEnd = i
+            while (i < len && attrs[i].isWhitespace()) i++
+            if (i >= len || attrs[i] != '=') {
+                continue
+            }
+            i++ // skip '='
+            while (i < len && attrs[i].isWhitespace()) i++
+            if (i >= len) return null
+            val valStart: Int
+            val valEnd: Int
+            val q = attrs[i]
+            if (q == '"' || q == '\'') {
+                i++
+                valStart = i
+                val close = attrs.indexOf(q, i)
+                valEnd = if (close >= 0) close else len
+                i = if (close >= 0) close + 1 else len
+            } else {
+                valStart = i
+                while (i < len && !attrs[i].isWhitespace() && attrs[i] != '>') i++
+                valEnd = i
+            }
+            if (keyEnd - keyStart == nLen && attrs.regionMatches(keyStart, name, 0, nLen, ignoreCase = true)) {
+                return attrs.substring(valStart, valEnd)
+            }
+        }
+        return null
     }
 
     /** Zero-regex single-pass HTML entity decoder (5–10× faster on large chapters). */
@@ -446,6 +513,9 @@ object HtmlLiteParser {
                 val ent = s.substring(amp + 1, semi)
                 val replacement = when (ent) {
                     "nbsp" -> "\u00A0"
+                    "ensp" -> "\u2002"
+                    "emsp" -> "\u2003"
+                    "thinsp" -> "\u2009"
                     "amp" -> "&"
                     "lt" -> "<"
                     "gt" -> ">"
@@ -458,13 +528,32 @@ object HtmlLiteParser {
                     "rsquo" -> "’"
                     "ldquo" -> "“"
                     "rdquo" -> "”"
+                    "laquo" -> "«"
+                    "raquo" -> "»"
+                    "bull" -> "•"
+                    "middot" -> "·"
+                    "copy" -> "©"
+                    "reg" -> "®"
+                    "trade" -> "™"
+                    "deg" -> "°"
+                    "times" -> "×"
+                    "divide" -> "÷"
+                    "sect" -> "§"
+                    "para" -> "¶"
+                    "euro" -> "€"
+                    "pound" -> "£"
+                    "yen" -> "¥"
+                    "cent" -> "¢"
+                    "frac12" -> "½"
+                    "frac14" -> "¼"
+                    "frac34" -> "¾"
                     else -> {
                         if (ent.startsWith("#x") || ent.startsWith("#X")) {
                             val code = ent.substring(2).toIntOrNull(16)
-                            if (code != null && code in 1..0xFFFF) code.toChar().toString() else null
+                            if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else null
                         } else if (ent.startsWith("#")) {
                             val code = ent.substring(1).toIntOrNull(10)
-                            if (code != null && code in 1..0xFFFF) code.toChar().toString() else null
+                            if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else null
                         } else null
                     }
                 }
@@ -551,16 +640,23 @@ object HtmlLiteParser {
     class ScaledBitmapSpan(
         private val bitmap: Bitmap,
         maxWidthPx: Int,
+        maxHeightPx: Int,
         val imageKey: String
     ) : ReplacementSpan() {
         val drawW: Int
         val drawH: Int
         private val dst = Rect()
 
+        constructor(bitmap: Bitmap, maxWidthPx: Int, imageKey: String) : this(
+            bitmap, maxWidthPx, (maxWidthPx * 1.45f).toInt().coerceAtLeast(360), imageKey
+        )
+
         init {
             val bw = bitmap.width.coerceAtLeast(1)
             val bh = bitmap.height.coerceAtLeast(1)
-            val scale = if (bw > maxWidthPx) maxWidthPx.toFloat() / bw else 1f
+            val scaleW = if (bw > maxWidthPx) maxWidthPx.toFloat() / bw else 1f
+            val scaleH = if (maxHeightPx > 0 && bh > maxHeightPx) maxHeightPx.toFloat() / bh else 1f
+            val scale = minOf(scaleW, scaleH)
             drawW = (bw * scale).toInt().coerceAtLeast(1)
             drawH = (bh * scale).toInt().coerceAtLeast(1)
         }

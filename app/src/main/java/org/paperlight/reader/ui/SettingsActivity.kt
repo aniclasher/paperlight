@@ -5,7 +5,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -281,14 +280,26 @@ class SettingsActivity : Activity() {
         addSwitchCard("Keep Screen On", "Prevent screen timeout while reading a book.", app.prefs.keepScreenOn, theme) {
             app.prefs.keepScreenOn = it
         }
-        addSwitchCard("Show Footer Status Strip", "Display chapter name, progress %, clock & battery.", app.prefs.showStatusStrip, theme) {
+        addSwitchCard("Immersive Fullscreen Mode", "Hide system status and navigation bars while reading; tap center to reveal.", app.prefs.immersiveFullscreen, theme) {
+            app.prefs.immersiveFullscreen = it
+        }
+        addSwitchCard("Show Bottom Progress Bar", "Show a subtle thin reading progress line along the bottom edge.", app.prefs.showProgressBar, theme) {
+            app.prefs.showProgressBar = it
+        }
+        addSwitchCard("Show Footer Status Strip", "Display chapter name, progress %, reading time, clock & battery.", app.prefs.showStatusStrip, theme) {
             app.prefs.showStatusStrip = it
+        }
+        addSwitchCard("Show Estimated Reading Time", "Show approximate minutes left in the current chapter.", app.prefs.showTimeRemaining, theme) {
+            app.prefs.showTimeRemaining = it
         }
         addSwitchCard("Show Clock in Reader", "Include current time in the bottom status strip.", app.prefs.showClock, theme) {
             app.prefs.showClock = it
         }
         addSwitchCard("Show Battery in Reader", "Include battery percentage in the status strip.", app.prefs.showBattery, theme) {
             app.prefs.showBattery = it
+        }
+        addSwitchCard("CBZ Manga Mode (Right-to-Left)", "Reverse tap zones and horizontal swipes for right-to-left comics/manga.", app.prefs.cbzRtlMode, theme) {
+            app.prefs.cbzRtlMode = it
         }
         addSwitchCard("Show History Tab", "Display or hide the reading history tab in the bookshelf.", app.prefs.showHistoryTab, theme) {
             app.prefs.showHistoryTab = it
@@ -317,7 +328,7 @@ class SettingsActivity : Activity() {
             setPadding(UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f))
         }
         aboutCard.addView(TextView(this).apply {
-            text = "Paperlight v1.0.0 · Open Source (MIT)"
+            text = "Paperlight v1.1.0 · Open Source (MIT)"
             textSize = 14f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(theme.text)

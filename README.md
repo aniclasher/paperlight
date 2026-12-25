@@ -1,44 +1,56 @@
 # Paperlight
 
-> **First Release (`v1.0.0`)** — **100% AI-generated** open-source Android ebook reader, released under the MIT License.
+> **v1.1.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
-Paperlight is an ultra-lightweight, zero-dependency, offline-first ebook reader built for **instant loading**, **low memory usage (2 GB RAM friendly)**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
+Paperlight is an offline-first ebook reader built for **instant loading**, **buttery-smooth page turns**, **low memory usage (2 GB RAM friendly)**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
+
+## What's New in v1.1.0
+
+- **Cross-Device Installation Fixes (Android 5.0 – Android 15+):**
+  - Replaced raw `<vector>` launcher icon with proper multi-density raster PNG `mipmap-*` icons (`mdpi`–`xxxhdpi`) plus API 26+ adaptive icons (`mipmap-anydpi-v26`) so PackageInstaller parses cleanly on Android 5–7 and all OEM ROMs.
+  - Enabled APK Signature Schemes **v1 + v2 + v3** and added clean release keystore configuration (`keystore.properties` or environment variables) with `isDebuggable = false` and `android:installLocation="auto"`.
+- **Faster, Smoother Reader Engine:**
+  - **0ms tap-to-turn latency** (eliminated the 300ms double-tap wait in `ReaderEngineView`).
+  - **Off-UI-thread `StaticLayout` & fast vertical pagination** with generation cancellation (zero UI jank on long chapters, slider drags, or rotations).
+  - **1:1 interactive horizontal page drag** with live adjacent-page preview, subtle page edge shadow, and velocity-based snap/cancel.
+  - **2-slot chapter prefetching** (previous + next chapter) and **3–6× faster buffered HTML parsing** (`HtmlLiteParser`).
+  - **Instant in-place theme & slider updates** (no `Activity.recreate()` flash when switching themes or dragging font/spacing/margin sliders).
+  - **Async file resolution & SQLite progress saving** (zero main-thread I/O or SAF copy ANRs).
+  - **Async background rendering + 3-page LRU cache & prefetch** for both **PDF** and **CBZ** viewers, plus **natural numeric page sorting**, **pinch/double-tap zoom & pan**, and **left-edge brightness drag**.
+- **New Features (all v1.0.0 features preserved):**
+  - **Offline Read Aloud (Text-to-Speech)** with play/pause in the top HUD and speed presets (`0.75×` – `1.75×`) in the Display sheet.
+  - **Immersive Fullscreen Mode**, **thin bottom reading progress bar**, and **estimated chapter reading time remaining** (`~Xm`).
+  - **Search result highlighting** when jumping to in-book search matches.
+  - **CBZ Manga Right-to-Left (RTL) Mode** toggle in the HUD & Settings.
+  - **In-reader Margins, Brightness, and Auto-Scroll Speed sliders** right inside the Display sheet.
 
 ## Highlights
 
-- **Tiny Footprint:** ~186 KB release APK with **zero third-party dependencies**.
+- **Tiny Footprint:** ~255 KB release APK with **zero third-party dependencies**.
 - **Privacy by Design:** Zero `INTERNET` permission, zero ads, zero telemetry, zero trackers.
 - **Built for 2 GB RAM Devices:** Direct native `Canvas` + `StaticLayout` rendering (no WebView by default), lazy per-chapter ZIP/byte-offset streaming, reusable bitmap page-turn transition buffers, `RGB_565` Safe Mode, and SQLite WAL mode.
 - **Zero-Copy Library Storage:** Remembers direct file paths (and persistable SAF URIs) instead of duplicating books inside app storage. Removing a book never deletes your original file unless you explicitly check *"Also delete the original file from storage"*.
-- **Supported Formats:** `EPUB` (2 & 3), `TXT` (chunk-streamed), `MD`, `FB2`, `PDF` (native `PdfRenderer` with dark-mode filter and pinch zoom), and `CBZ`.
+- **Supported Formats:** `EPUB` (2 & 3), `TXT` (chunk-streamed), `MD`, `FB2`, `PDF` (native `PdfRenderer` with dark-mode filter, async prefetch, and pinch zoom), and `CBZ` (async prefetch, zoom, natural sort, Manga RTL mode).
 
-## Features
+## Building a Shareable APK
 
-- **Libraries & Folders:** Create, rename, and delete multiple libraries, move books between them, link folders, and run **Import Everything (Advanced)** with either **Scan Whole Device** or **Pick Folder** (filtering by file type, min/max size, subfolder depth, hidden/excluded folders, and duplicates) followed by a selectable file checklist before importing.
-- **Favorites & History:** Dedicated **Favorites** tab with heart toggles across the bookshelf, history, and reader HUD, plus a **History** tab grouped by Today / Yesterday / Earlier that can be turned on or off in Settings.
-- **Reading Engine:**
-  - **Modern Rich** *(default)* — headings, drop-caps, blockquotes, tables, nested lists, `<figure>`/`<figcaption>`, `<mark>` highlights, inline downsampled images, justification, hyphenation, and next-chapter prefetch.
-  - **Browser WebView (Fallback)** — offline system WebView fallback for unusually complex HTML layouts (higher RAM usage).
-- **Book Image Gallery:** Long-press any inline image (or tap **Images** in the reader HUD) to open a full-screen zoomable gallery and 3-column thumbnail grid of all images in the book.
-- **Themes & Typography:** 6 themes (**Paper**, **Warm Cream**, **Sepia**, **Slate Dark**, **AMOLED**, **Nord**), quick top-bar Moon/Sun toggle, **Follow System Dark Mode**, Serif/Sans/Mono + custom `.ttf`/`.otf` fonts, size, line spacing, margins, continuous scroll or paginated mode, auto-scroll, volume-key page turns, left-edge brightness gesture, TOC, bookmarks, and in-book search.
-- **Memory & Storage Diagnostics:** View live app heap usage, total device RAM, cover cache size, stored book copy bytes, and active rendering engine inside Settings.
-
-## Permissions
-
-- **No `INTERNET` permission** is declared.
-- Picking individual files or folders uses Android's Storage Access Framework with no storage permissions required.
-- Optional `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` (Android ≤10) / `MANAGE_EXTERNAL_STORAGE` (Android 11+) is only used when you explicitly tap **Scan Whole Device** or choose to delete an original file from storage.
-
-## Building
-
-Open in Android Studio, or build from the command line with JDK 17, Android SDK 35, and Gradle:
+Build from the command line with JDK 17, Android SDK 35, and Gradle (avoid sharing Android Studio's Run-button debug APK, which sets `android:testOnly="true"` and fails to install on other devices):
 
 ```sh
 gradle assembleRelease
 ```
 
+To sign with your own release keystore (recommended for sharing across devices), create a `keystore.properties` file in the project root:
+
+```properties
+storeFile=/path/to/paperlight-release.jks
+storePassword=your_store_password
+keyAlias=paperlight
+keyPassword=your_key_password
+```
+
 The built APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
-## AI-Generated Notice & License
+## License
 
-This entire project — code, layouts, vector icons, and documentation — was generated by AI. It is provided as-is as its initial public release (**v1.0.0**) under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE).

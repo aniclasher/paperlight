@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:installLocation="auto">
 
     <!-- Notice: NO INTERNET, NO AD_ID, NO TRACKING.
          Storage permissions are ONLY requested if you tap "Scan Whole Device" inside Advanced Import.
@@ -12,7 +13,8 @@
         android:name=".PaperlightApp"
         android:allowBackup="true"
         android:hardwareAccelerated="true"
-        android:icon="@drawable/ic_app_logo"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:largeHeap="false"
         android:requestLegacyExternalStorage="true"
