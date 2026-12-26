@@ -891,7 +891,9 @@ class ReaderActivity : Activity() {
         val theme = app.prefs.effectiveTheme(this)
         val dm = resources.displayMetrics
         val maxImgW = (dm.widthPixels - UiUtils.dp(this, app.prefs.marginHorizontalDp * 2f)).coerceAtLeast(240)
-        val maxImgH = (dm.heightPixels - UiUtils.dp(this, app.prefs.marginVerticalDp * 2f + 60f)).coerceAtLeast(320)
+        val usableH = engineView?.height?.takeIf { it > 0 }
+            ?: (dm.heightPixels - UiUtils.dp(this, 68f))
+        val maxImgH = (usableH - UiUtils.dp(this, app.prefs.marginVerticalDp * 2f + 16f)).coerceAtLeast(280)
         return HtmlLiteParser.parse(
             ch.html,
             HtmlLiteParser.ParseOptions(

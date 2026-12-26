@@ -14,11 +14,14 @@ import android.os.Build
 import android.os.SystemClock
 import android.text.Layout
 import android.text.Spannable
+import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.BackgroundColorSpan
+import android.text.style.LineHeightSpan
+import android.text.style.ReplacementSpan
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -584,10 +587,25 @@ class ReaderEngineView(
         justify: Boolean,
         themeBg: Int
     ): LayoutResult {
+        // Prevent StaticLayout's lineSpacingMult from inflating inline image / rule / gap spans.
+        // Without this, a tall image gets multiplied by ~1.48x, adding huge empty whitespace and clipping the image.
+        val hasReplacementSpan = (text as? Spanned)?.let { sp ->
+            sp.getSpans(0, sp.length, ReplacementSpan::class.java).isNotEmpty()
+        } == true
+        val useCustomLineSpacing = hasReplacementSpan && spacingMult != 1f
+        val layoutText: CharSequence = if (useCustomLineSpacing) {
+            SpannableString(text).apply {
+                setSpan(TextLineSpacingSpan(spacingMult), 0, length, Spannable.SPAN_INCLUSIVE_INCLUSIVE)
+            }
+        } else {
+            text
+        }
+        val nativeMult = if (useCustomLineSpacing) 1f else spacingMult
+
         val builtLayout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, contentW)
+            val builder = StaticLayout.Builder.obtain(layoutText, 0, layoutText.length, paint, contentW)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(0f, spacingMult)
+                .setLineSpacing(0f, nativeMult)
                 .setIncludePad(false)
                 .setBreakStrategy(
                     if (!lowRam) Layout.BREAK_STRATEGY_HIGH_QUALITY
@@ -603,11 +621,36 @@ class ReaderEngineView(
             builder.build()
         } else {
             @Suppress("DEPRECATION")
-            StaticLayout(text, paint, contentW, Layout.Alignment.ALIGN_NORMAL, spacingMult, 0f, false)
+            StaticLayout(layoutText, paint, contentW, Layout.Alignment.ALIGN_NORMAL, nativeMult, 0f, false)
         }
 
         val pageList = paginateLayout(builtLayout, contentH)
         return LayoutResult(builtLayout, pageList, contentW, contentH, themeBg)
+    }
+
+    private class TextLineSpacingSpan(private val mult: Float) : LineHeightSpan {
+        override fun chooseHeight(
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            spanstartv: Int,
+            lineHeight: Int,
+            fm: Paint.FontMetricsInt
+        ) {
+            val spanned = text as? Spanned
+            if (spanned != null && end > start &&
+                spanned.getSpans(start, end, ReplacementSpan::class.java).isNotEmpty()
+            ) {
+                return
+            }
+            val origH = fm.descent - fm.ascent
+            if (origH <= 0) return
+            val extra = ((origH * (mult - 1f)) + 0.5f).toInt()
+            if (extra != 0) {
+                fm.descent = (fm.descent + extra).coerceAtLeast(fm.ascent + 1)
+                fm.bottom = (fm.bottom + extra).coerceAtLeast(fm.top + 1)
+            }
+        }
     }
 
     private fun applyLayoutResult(res: LayoutResult, gen: Int) {
@@ -852,12 +895,13 @@ class ReaderEngineView(
         xOffset: Float, marginV: Float, alpha: Int
     ) {
         val sliceH = (slice.bottomY - slice.topY).coerceAtLeast(1)
+        val clipBottom = minOf(marginV + sliceH + 2f, (height - marginV).coerceAtLeast(marginV + 1f))
         val save = if (alpha < 255) {
-            canvas.saveLayerAlpha(xOffset - 4f, marginV, xOffset + lastContentWidth + 4f, marginV + sliceH + 4f, alpha)
+            canvas.saveLayerAlpha(xOffset - 4f, marginV, xOffset + lastContentWidth + 4f, clipBottom + 2f, alpha)
         } else {
             canvas.save()
         }
-        canvas.clipRect(xOffset - 4f, marginV, xOffset + lastContentWidth + 4f, marginV + sliceH + 2f)
+        canvas.clipRect(xOffset - 4f, marginV, xOffset + lastContentWidth + 4f, clipBottom)
         canvas.translate(xOffset, marginV - slice.topY)
         lay.draw(canvas)
         canvas.restoreToCount(save)

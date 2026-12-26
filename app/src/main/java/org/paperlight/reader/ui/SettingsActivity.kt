@@ -486,7 +486,7 @@ class SettingsActivity : Activity() {
             setPadding(UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f))
         }
         aboutCard.addView(TextView(this).apply {
-            text = "Paperlight v1.3.0 · Open Source (MIT)"
+            text = "Paperlight v1.3.1 · Open Source (MIT)"
             textSize = 14f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(theme.text)

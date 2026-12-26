@@ -1,8 +1,18 @@
 # Paperlight
 
-> **v1.3.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
+> **v1.3.1** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
 Paperlight is an offline-first ebook reader built for **instant loading**, **buttery-smooth page turns**, **low memory usage (2 GB RAM friendly)**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
+
+## What's New in v1.3.1
+
+- **Fault-Tolerant EPUB XML & TOC Parsing:**
+  - Strips leading noise/BOM, trailing non-XML junk after closing root tags (e.g. stray ```` ``` ```` markdown fences left by automated translation tools), and escapes bare `&` characters before XML parsing in `container.xml`, OPF, NCX, and EPUB 3 nav files.
+  - Guards `parseNavToc()` and `parseNcxToc()` so a malformed table of contents never aborts opening a book or discards its title, author, chapter count, or cover image (falls back cleanly to the alternate TOC source or spine).
+  - Updated font name normalization to preserve Unicode letters and digits so non-ASCII font family names match accurately.
+- **Full Inline Image Rendering:**
+  - Fixed inline images being pushed downward and clipped at the bottom margin when line spacing is greater than `1.0×` by anchoring `ScaledBitmapSpan` from the top of its line box, applying line spacing via a `LineHeightSpan` that skips replacement spans (images, rules, paragraph gaps), and clamping page-slice clipping inside vertical margins.
+  - Sized inline image maximum height against the actual reader viewport height when available.
 
 ## What's New in v1.3.0
 

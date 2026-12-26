@@ -676,7 +676,8 @@ object HtmlLiteParser {
             x: Float, top: Int, y: Int, bottom: Int, paint: Paint
         ) {
             if (bitmap.isRecycled) return
-            val drawTop = bottom - drawH - 6
+            val lineH = (bottom - top).coerceAtLeast(drawH)
+            val drawTop = if (lineH > drawH + 16) top else (top + ((lineH - drawH) / 2)).coerceAtLeast(top)
             dst.set(x.toInt(), drawTop, x.toInt() + drawW, drawTop + drawH)
             canvas.drawBitmap(bitmap, null, dst, paint)
         }

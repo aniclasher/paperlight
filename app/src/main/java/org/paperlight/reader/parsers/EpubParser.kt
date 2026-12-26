@@ -46,17 +46,22 @@ class EpubParser(private val file: File) : BookParser {
         zip = zf
 
         val containerXml = readZipText(zf, "META-INF/container.xml") ?: return
-        val opfPath = parseContainerOpfPath(containerXml) ?: return
+        val opfPath = parseContainerOpfPath(sanitizeXml(containerXml, "</container>")) ?: return
         opfDir = if (opfPath.contains('/')) opfPath.substringBeforeLast('/') + "/" else ""
 
         val opfXml = readZipText(zf, opfPath) ?: return
-        parseOpf(zf, opfXml)
+        parseOpf(zf, sanitizeXml(opfXml, "</package>"))
 
-        // Build TOC from EPUB 3 nav or EPUB 2 NCX
+        // Build TOC from EPUB 3 nav or EPUB 2 NCX (never let a malformed TOC break metadata/cover/opening)
         val navItem = manifest.values.firstOrNull { it.properties.contains("nav") }
         if (navItem != null) {
             val navPath = resolvePath(opfDir, navItem.href)
-            readZipText(zf, navPath)?.let { parseNavToc(it, navPath) }
+            readZipText(zf, navPath)?.let { raw ->
+                try {
+                    parseNavToc(sanitizeXml(raw, "</html>"), navPath)
+                } catch (_: Throwable) {
+                }
+            }
         }
         if (tocList.isEmpty()) {
             val ncxItem = manifest.values.firstOrNull {
@@ -64,7 +69,12 @@ class EpubParser(private val file: File) : BookParser {
             }
             if (ncxItem != null) {
                 val ncxPath = resolvePath(opfDir, ncxItem.href)
-                readZipText(zf, ncxPath)?.let { parseNcxToc(it, ncxPath) }
+                readZipText(zf, ncxPath)?.let { raw ->
+                    try {
+                        parseNcxToc(sanitizeXml(raw, "</ncx>"), ncxPath)
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         }
         if (tocList.isEmpty()) {
@@ -270,7 +280,7 @@ class EpubParser(private val file: File) : BookParser {
     }
 
     private fun normalizeFontName(name: String): String =
-        name.lowercase().replace(Regex("[^a-z0-9]"), "")
+        name.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
 
     private fun isGenericOrSystemFont(name: String): Boolean {
         val low = name.lowercase().trim()
@@ -522,6 +532,23 @@ class EpubParser(private val file: File) : BookParser {
         }
     }
 
+    private fun sanitizeXml(raw: String, closingTag: String): String {
+        var s = raw
+        // Strip UTF-8 BOM and any leading noise (e.g. stray markdown fences like ```xml)
+        val firstLt = s.indexOf('<')
+        if (firstLt > 0) s = s.substring(firstLt)
+        // Strip trailing noise after the root closing tag (e.g. stray ``` from machine translation)
+        val closeIdx = s.lastIndexOf(closingTag, ignoreCase = true)
+        if (closeIdx >= 0) {
+            s = s.substring(0, closeIdx + closingTag.length)
+        }
+        // Escape bare ampersands that aren't already XML/numeric entities
+        if (s.indexOf('&') >= 0) {
+            s = BARE_AMP_REGEX.replace(s, "&amp;")
+        }
+        return s
+    }
+
     private fun newPullParser(xml: String): XmlPullParser {
         val factory = XmlPullParserFactory.newInstance()
         factory.isNamespaceAware = false
@@ -560,5 +587,9 @@ class EpubParser(private val file: File) : BookParser {
             }
         }
         return parts.joinToString("/")
+    }
+
+    companion object {
+        private val BARE_AMP_REGEX = Regex("&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)")
     }
 }
