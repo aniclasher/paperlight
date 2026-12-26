@@ -168,6 +168,24 @@ class Fb2Parser(private val file: File) : BookParser {
         return ((before + len * frac) / totalChars.toDouble()).toFloat().coerceIn(0f, 1f)
     }
 
+    override fun seekPositionForProgress(fraction: Float): Pair<Int, Float> {
+        val f = fraction.coerceIn(0f, 1f)
+        if (chapters.isEmpty() || totalChars <= 0L) return 0 to 0f
+        if (f <= 0f) return 0 to 0f
+        if (f >= 1f) return chapters.lastIndex to 1f
+        val target = f * totalChars.toDouble()
+        var acc = 0L
+        for (i in chapters.indices) {
+            val len = chapters[i].second.length.toLong()
+            if (target < acc + len || i == chapters.lastIndex) {
+                val inCh = if (len > 0L) ((target - acc) / len.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+                return i to inCh
+            }
+            acc += len
+        }
+        return chapters.lastIndex to 1f
+    }
+
     override fun search(query: String, maxHits: Int): List<SearchHit> {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return emptyList()

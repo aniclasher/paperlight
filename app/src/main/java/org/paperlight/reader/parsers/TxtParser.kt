@@ -123,6 +123,24 @@ class TxtParser(private val file: File) : BookParser {
         return (pos / total.toDouble()).toFloat().coerceIn(0f, 1f)
     }
 
+    override fun seekPositionForProgress(fraction: Float): Pair<Int, Float> {
+        val f = fraction.coerceIn(0f, 1f)
+        if (slices.isEmpty()) return 0 to 0f
+        if (f <= 0f) return 0 to 0f
+        if (f >= 1f) return slices.lastIndex to 1f
+        val total = file.length().coerceAtLeast(1L)
+        val targetByte = f * total.toDouble()
+        for (i in slices.indices) {
+            val s = slices[i]
+            if (targetByte < s.endByte || i == slices.lastIndex) {
+                val len = (s.endByte - s.startByte).coerceAtLeast(1L)
+                val inCh = ((targetByte - s.startByte) / len.toDouble()).toFloat().coerceIn(0f, 1f)
+                return i to inCh
+            }
+        }
+        return slices.lastIndex to 1f
+    }
+
     override fun search(query: String, maxHits: Int): List<SearchHit> {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return emptyList()

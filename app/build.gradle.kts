@@ -24,8 +24,8 @@ android {
         applicationId = "org.paperlight.reader"
         minSdk = 21
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.3.3"
+        versionCode = 13
+        versionName = "1.3.4"
     }
 
     signingConfigs {

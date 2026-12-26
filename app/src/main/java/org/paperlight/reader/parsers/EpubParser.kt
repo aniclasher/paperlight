@@ -359,6 +359,25 @@ class EpubParser(private val file: File) : BookParser {
         return (done / approxChars.toDouble()).toFloat().coerceIn(0f, 1f)
     }
 
+    override fun seekPositionForProgress(fraction: Float): Pair<Int, Float> {
+        val f = fraction.coerceIn(0f, 1f)
+        if (spine.isEmpty() || approxChars <= 0L) return 0 to 0f
+        if (f <= 0f) return 0 to 0f
+        if (f >= 1f) return spine.lastIndex to 1f
+        val targetByte = f * approxChars.toDouble()
+        var lo = 0
+        var hi = spine.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (spine[mid].cumulativeBytes <= targetByte) lo = mid else hi = mid - 1
+        }
+        val sp = spine[lo]
+        val inCh = if (sp.approxBytes > 0L) {
+            ((targetByte - sp.cumulativeBytes) / sp.approxBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else 0f
+        return lo to inCh
+    }
+
     override fun search(query: String, maxHits: Int): List<SearchHit> {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return emptyList()

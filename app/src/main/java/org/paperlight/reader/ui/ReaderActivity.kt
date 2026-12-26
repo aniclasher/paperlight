@@ -106,6 +106,7 @@ class ReaderActivity : Activity() {
     private var styleSheet: LinearLayout? = null
 
     private var hudVisible = false
+    private var isUserSeeking = false
     private val saveRunnable = Runnable { persistProgressAsync() }
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private var cachedBatteryPct = -1
@@ -396,8 +397,11 @@ class ReaderActivity : Activity() {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     if (fromUser) bottomPctLabel.text = "${p / 10}%"
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isUserSeeking = true
+                }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
+                    isUserSeeking = false
                     val frac = (sb?.progress ?: 0) / 1000f
                     seekCurrentBook(frac)
                 }
@@ -854,7 +858,8 @@ class ReaderActivity : Activity() {
         charOffset: Int,
         goToLastPage: Boolean,
         highlightQuery: String? = null,
-        continueTts: Boolean = false
+        continueTts: Boolean = false,
+        initialFraction: Float? = null
     ) {
         val p = parser ?: return
         val safeIdx = index.coerceIn(0, (p.chapterCount - 1).coerceAtLeast(0))
@@ -866,7 +871,10 @@ class ReaderActivity : Activity() {
             showLoading(false)
             currentChapterIdx = safeIdx
             currentChapterData = cached.data
-            engineView?.setChapterContent(cached.spanned, charOffset, goToLastPage, highlightQuery)
+            val resolvedOffset = if (initialFraction != null && !goToLastPage) {
+                (cached.spanned.length * initialFraction.coerceIn(0f, 1f)).toInt()
+            } else charOffset
+            engineView?.setChapterContent(cached.spanned, resolvedOffset, goToLastPage, highlightQuery)
             prefetchAdjacentChapters(safeIdx)
             if (continueTts && ttsSpeaking) {
                 mainHandler.removeCallbacks(ttsContinueRunnable)
@@ -892,7 +900,10 @@ class ReaderActivity : Activity() {
                     updateStatus(safeIdx, p.chapterCount, prog, label, remainingChars = -1)
                     scheduleSave()
                 } else if (spanned != null) {
-                    engineView?.setChapterContent(spanned, charOffset, goToLastPage, highlightQuery)
+                    val resolvedOffset = if (initialFraction != null && !goToLastPage) {
+                        (spanned.length * initialFraction.coerceIn(0f, 1f)).toInt()
+                    } else charOffset
+                    engineView?.setChapterContent(spanned, resolvedOffset, goToLastPage, highlightQuery)
                     prefetchAdjacentChapters(safeIdx)
                     if (continueTts && ttsSpeaking) {
                         mainHandler.removeCallbacks(ttsContinueRunnable)
@@ -978,16 +989,26 @@ class ReaderActivity : Activity() {
 
     private fun seekCurrentBook(frac: Float) {
         val b = book ?: return
+        val f = frac.coerceIn(0f, 1f)
         when (b.format) {
-            BookFormat.PDF -> pdfView?.let { it.goToPage((frac * (it.pageCount - 1)).toInt()) }
-            BookFormat.CBZ -> cbzView?.let { it.goToPage((frac * (it.pageCount - 1)).toInt()) }
+            BookFormat.PDF -> pdfView?.let { it.goToPage(kotlin.math.round(f * (it.pageCount - 1)).toInt()) }
+            BookFormat.CBZ -> cbzView?.let { it.goToPage(kotlin.math.round(f * (it.pageCount - 1)).toInt()) }
             else -> {
                 val p = parser ?: return
                 if (p.chapterCount <= 1) {
-                    engineView?.seekToFraction(frac)
+                    engineView?.seekToFraction(f)
                 } else {
-                    val targetCh = (frac * (p.chapterCount - 1)).toInt().coerceIn(0, p.chapterCount - 1)
-                    loadChapterAsync(targetCh, 0, false)
+                    val (targetCh, inChapterFrac) = p.seekPositionForProgress(f)
+                    if (targetCh == currentChapterIdx && activeEngineMode != EngineMode.WEBVIEW) {
+                        engineView?.seekToFraction(inChapterFrac)
+                    } else {
+                        loadChapterAsync(
+                            targetCh,
+                            0,
+                            goToLastPage = inChapterFrac >= 0.999f,
+                            initialFraction = inChapterFrac
+                        )
+                    }
                 }
             }
         }
@@ -1030,8 +1051,10 @@ class ReaderActivity : Activity() {
         }
         if (hudVisible) {
             bottomChapterLabel.text = leftText
-            bottomSeek.progress = (lastGlobalProgress * 1000f).toInt().coerceIn(0, 1000)
-            bottomPctLabel.text = "$pct%"
+            if (!isUserSeeking) {
+                bottomSeek.progress = (lastGlobalProgress * 1000f).toInt().coerceIn(0, 1000)
+                bottomPctLabel.text = "$pct%"
+            }
         }
     }
 
@@ -1391,9 +1414,10 @@ class ReaderActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(this@ReaderActivity, 1f))
         })
 
-        // Pinned Chronological Chapter Progress Footer (always visible at bottom of Contents)
-        val chronoCurrent = (currentChapterIdx + 1).coerceIn(1, totalChapters)
-        val chronoPct = ((chronoCurrent.toFloat() / totalChapters.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        // Pinned Chronological Chapter Progress Footer (counts actual TOC entries, not raw spine files)
+        val displayTotal = displayItems.size.coerceAtLeast(1)
+        val displayCurrent = (activeTocPos + 1).coerceIn(1, displayTotal)
+        val displayPct = ((displayCurrent.toFloat() / displayTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1406,14 +1430,14 @@ class ReaderActivity : Activity() {
             )
         }
         footer.addView(TextView(this).apply {
-            text = "Chapter $chronoCurrent of $totalChapters"
+            text = "Chapter $displayCurrent of $displayTotal"
             textSize = 13f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(theme.accent)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         footer.addView(TextView(this).apply {
-            text = "$chronoPct%"
+            text = "$displayPct%"
             textSize = 12.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(theme.muted)
@@ -1430,28 +1454,29 @@ class ReaderActivity : Activity() {
         }
         jumpBtn.setOnClickListener {
             dialog.dismiss()
-            showJumpToChapterDialog(totalChapters)
+            showJumpToChapterDialog(displayItems, activeTocPos)
         }
         dialog.show()
     }
 
-    private fun showJumpToChapterDialog(totalChapters: Int) {
+    private fun showJumpToChapterDialog(displayItems: List<org.paperlight.reader.data.TocItem>, activeTocPos: Int) {
+        val totalEntries = displayItems.size.coerceAtLeast(1)
         val theme = app.prefs.effectiveTheme(this)
         val et = EditText(this).apply {
-            hint = "1 – $totalChapters"
+            hint = "1 – $totalEntries"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText("${(currentChapterIdx + 1).coerceIn(1, totalChapters)}")
+            setText("${(activeTocPos + 1).coerceIn(1, totalEntries)}")
             setTextColor(theme.text)
             setHintTextColor(theme.muted)
             backgroundTintList = ColorStateList.valueOf(theme.accent)
         }
         UiUtils.themedDialog(this, theme)
-            .setTitle("Jump to Chapter (1–$totalChapters)")
-            .setMessage("Enter the chronological chapter number across the entire book.")
+            .setTitle("Jump to Chapter (1–$totalEntries)")
+            .setMessage("Enter the section number from the table of contents.")
             .setView(et)
             .setPositiveButton("Go") { _, _ ->
-                val target = (et.text.toString().toIntOrNull() ?: 1).coerceIn(1, totalChapters) - 1
-                loadChapterAsync(target, 0, false)
+                val targetPos = (et.text.toString().toIntOrNull() ?: 1).coerceIn(1, totalEntries) - 1
+                loadChapterAsync(displayItems[targetPos].chapterIndex, 0, false)
             }
             .setNegativeButton("Cancel", null)
             .show()

@@ -29,6 +29,15 @@ interface BookParser : Closeable {
     fun chapterTitle(index: Int): String
     /** Returns approximate global progress [0..1] for (chapterIndex, charOffset) without loading all chapters. */
     fun estimateProgress(chapterIndex: Int, charOffset: Int, chapterCharLength: Int): Float
+    /** Inverse of [estimateProgress]: maps global progress [0..1] to (chapterIndex, fractionWithinChapter [0..1]). */
+    fun seekPositionForProgress(fraction: Float): Pair<Int, Float> {
+        val f = fraction.coerceIn(0f, 1f)
+        if (chapterCount <= 1) return 0 to f
+        val scaled = f * chapterCount
+        val idx = scaled.toInt().coerceIn(0, chapterCount - 1)
+        val inCh = if (f >= 1f) 1f else (scaled - idx).coerceIn(0f, 1f)
+        return idx to inCh
+    }
     /** Streaming search across chapters without keeping all chapters in RAM simultaneously. */
     fun search(query: String, maxHits: Int = 60): List<SearchHit>
     /** Lists all images bundled inside the book (for Image Gallery viewer). */

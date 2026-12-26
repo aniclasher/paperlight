@@ -369,7 +369,7 @@ class ReaderEngineView(
             scrollOffsetY = getMaxScrollY() * f
             invalidate()
         } else if (pages.isNotEmpty()) {
-            currentPage = ((pages.size - 1) * f).toInt().coerceIn(0, pages.lastIndex)
+            currentPage = kotlin.math.round((pages.size - 1) * f).toInt().coerceIn(0, pages.lastIndex)
             invalidate()
         }
         notifyPosition()
