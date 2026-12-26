@@ -280,7 +280,7 @@ class EpubParser(private val file: File) : BookParser {
     }
 
     private fun normalizeFontName(name: String): String =
-        name.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+        FONT_NORMALIZE_REGEX.replace(name.lowercase(), "")
 
     private fun isGenericOrSystemFont(name: String): Boolean {
         val low = name.lowercase().trim()
@@ -591,5 +591,6 @@ class EpubParser(private val file: File) : BookParser {
 
     companion object {
         private val BARE_AMP_REGEX = Regex("&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)")
+        private val FONT_NORMALIZE_REGEX = Regex("[^\\p{L}\\p{N}]")
     }
 }

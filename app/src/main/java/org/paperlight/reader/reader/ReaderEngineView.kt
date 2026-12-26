@@ -294,7 +294,9 @@ class ReaderEngineView(
         val ssb = content as? SpannableStringBuilder ?: SpannableStringBuilder(content).also { content = it }
         val idx = applyHighlightSpan(ssb, query, nearOffset)
         if (idx >= 0) {
-            if (layoutPending) {
+            // When buildLayoutOffThread wrapped content in a SpannableString copy (for TextLineSpacingSpan),
+            // mutating ssb alone does not update layout.text — rebuild so the highlight renders.
+            if (layoutPending || layout?.text !== ssb) {
                 pendingCharOffset = idx
                 rebuildLayout(keepOffset = false)
             } else {

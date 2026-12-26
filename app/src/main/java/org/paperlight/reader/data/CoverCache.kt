@@ -47,6 +47,12 @@ class CoverCache(context: Context, private val prefs: PrefsManager) {
 
     fun currentSizeKb(): Int = synchronized(cache) { cache.size() }
 
+    fun syncMaxSize() {
+        synchronized(cache) {
+            cache.resize(maxKb)
+        }
+    }
+
     fun evictAll() {
         synchronized(cache) { cache.evictAll() }
     }

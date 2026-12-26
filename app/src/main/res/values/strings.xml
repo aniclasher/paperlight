@@ -3,6 +3,5 @@
     <string name="app_name">Paperlight</string>
     <string name="empty_library_title">Your shelf is quiet</string>
     <string name="empty_library_subtitle">Import EPUB, TXT, MD, FB2, PDF, or CBZ files — instant loading, zero ads, zero tracking.</string>
-    <string name="import_book">Import Book</string>
     <string name="load_sample">Try Sample Book</string>
 </resources>

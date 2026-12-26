@@ -49,7 +49,7 @@ object LocalBackupManager {
         val root = JSONObject().apply {
             put("app", "Paperlight")
             put("schemaVersion", BACKUP_SCHEMA_VERSION)
-            put("appVersion", "1.3.1")
+            put("appVersion", "1.3.2")
             put("exportedAt", System.currentTimeMillis())
             put("preferences", prefs.exportToJson())
         }

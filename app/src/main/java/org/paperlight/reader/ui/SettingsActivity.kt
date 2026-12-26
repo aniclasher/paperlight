@@ -339,6 +339,7 @@ class SettingsActivity : Activity() {
             theme
         ) { checked ->
             app.prefs.lowRamMode = checked
+            app.coverCache.syncMaxSize()
             if (checked) {
                 app.prefs.pageTurnMode = PageTurnMode.INSTANT
                 app.coverCache.evictAll()
@@ -486,7 +487,7 @@ class SettingsActivity : Activity() {
             setPadding(UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f), UiUtils.dp(this@SettingsActivity, 14f))
         }
         aboutCard.addView(TextView(this).apply {
-            text = "Paperlight v1.3.1 · Open Source (MIT)"
+            text = "Paperlight v1.3.2 · Open Source (MIT)"
             textSize = 14f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(theme.text)

@@ -44,9 +44,12 @@ class ImageGalleryActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var zipFile: ZipFile? = null
+    private var resolvedFile: File? = null
     private val images = ArrayList<BookImageItem>()
     private var currentIndex = 0
     private var showingGrid = false
+    private var chromeVisible = true
+    private lateinit var topBarView: LinearLayout
 
     private val thumbCache = object : LruCache<String, Bitmap>(4 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
@@ -69,14 +72,12 @@ class ImageGalleryActivity : Activity() {
         val startGrid = intent.getBooleanExtra(EXTRA_START_GRID, false)
 
         val fmt = BookFormat.fromString(fmtName)
-        val file = org.paperlight.reader.data.BookSource.openAsReadableFile(this, filePath, fmt)
-        if (file == null || !file.exists()) { finish(); return }
 
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
 
         buildUi()
-        loadImageListAsync(file, fmt, startKey, startGrid)
+        loadImageListAsync(filePath, fmt, startKey, startGrid)
     }
 
     private fun buildUi() {
@@ -85,7 +86,7 @@ class ImageGalleryActivity : Activity() {
         viewer = ZoomImageView(this).apply {
             onSwipeNext = { showImage(currentIndex + 1) }
             onSwipePrev = { showImage(currentIndex - 1) }
-            onSingleTap = { toggleGridIfEmpty() }
+            onSingleTap = { toggleChrome() }
         }
         root.addView(viewer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -137,6 +138,7 @@ class ImageGalleryActivity : Activity() {
             setGridMode(!showingGrid)
         }
         topBar.addView(modeBtn)
+        topBarView = topBar
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         // Bottom Caption Bar
@@ -153,16 +155,36 @@ class ImageGalleryActivity : Activity() {
         UiUtils.applySystemBarPadding(root)
     }
 
-    private fun toggleGridIfEmpty() {
-        // Subtle quick nav hint left/right tap zones handled inside ZoomImageView
+    private fun toggleChrome() {
+        if (showingGrid) return
+        chromeVisible = !chromeVisible
+        val vis = if (chromeVisible) View.VISIBLE else View.GONE
+        topBarView.visibility = vis
+        captionText.visibility = vis
     }
 
-    private fun loadImageListAsync(file: File, fmt: BookFormat, startKey: String?, startGrid: Boolean) {
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (showingGrid && images.isNotEmpty()) {
+            setGridMode(false)
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    private fun loadImageListAsync(filePath: String, fmt: BookFormat, startKey: String?, startGrid: Boolean) {
         app.ioExecutor.execute {
+            val file = org.paperlight.reader.data.BookSource.openAsReadableFile(this, filePath, fmt)
+            resolvedFile = file
             val found = ArrayList<BookImageItem>()
-            if (fmt == BookFormat.EPUB || fmt == BookFormat.CBZ) {
+            if (file != null && file.exists() && (fmt == BookFormat.EPUB || fmt == BookFormat.CBZ)) {
                 try {
                     val zf = ZipFile(file)
+                    if (isFinishing || isDestroyed) {
+                        runCatching { zf.close() }
+                        return@execute
+                    }
                     zipFile = zf
                     val e = zf.entries()
                     while (e.hasMoreElements()) {
@@ -176,6 +198,7 @@ class ImageGalleryActivity : Activity() {
                 }
             }
             mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
                 images.clear()
                 images.addAll(found)
                 if (images.isEmpty()) {
@@ -203,9 +226,13 @@ class ImageGalleryActivity : Activity() {
 
     private fun setGridMode(grid: Boolean) {
         showingGrid = grid
+        if (grid) {
+            chromeVisible = true
+            topBarView.visibility = View.VISIBLE
+        }
         gridScroll.visibility = if (grid) View.VISIBLE else View.GONE
         viewer.visibility = if (grid) View.GONE else View.VISIBLE
-        captionText.visibility = if (grid) View.GONE else View.VISIBLE
+        captionText.visibility = if (grid || !chromeVisible) View.GONE else View.VISIBLE
         modeBtn.setImageResource(if (grid) R.drawable.ic_image else R.drawable.ic_grid)
         if (grid) {
             counterText.text = "${images.size} images · Tap to zoom"
@@ -273,6 +300,7 @@ class ImageGalleryActivity : Activity() {
             val bmp = CoverCache.decodeDownsampledBytes(bytes, 240, 280, lowRam = true) ?: return@execute
             synchronized(thumbCache) { thumbCache.put(item.key, bmp) }
             mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
                 if (iv.tag == item.key && !bmp.isRecycled) {
                     iv.setImageBitmap(bmp)
                 }
@@ -293,6 +321,10 @@ class ImageGalleryActivity : Activity() {
             val reqH = resources.displayMetrics.heightPixels.coerceAtLeast(640)
             val bmp = CoverCache.decodeDownsampledBytes(bytes, reqW, reqH, app.prefs.lowRamMode) ?: return@execute
             mainHandler.post {
+                if (isFinishing || isDestroyed) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                    return@post
+                }
                 if (currentIndex == safe && !bmp.isRecycled) {
                     viewer.setImageBitmap(bmp)
                 } else {
@@ -322,8 +354,14 @@ class ImageGalleryActivity : Activity() {
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
         viewer.release()
-        thumbCache.evictAll()
+        synchronized(thumbCache) { thumbCache.evictAll() }
         try { zipFile?.close() } catch (_: Throwable) {}
+        zipFile = null
+        resolvedFile?.let { f ->
+            if (f.absolutePath.startsWith(File(cacheDir, "active_book").absolutePath)) {
+                runCatching { f.delete() }
+            }
+        }
     }
 
     /** Crisp full-screen pinch-zoom + double-tap + swipe image view (zero external deps). */

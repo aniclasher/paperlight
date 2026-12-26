@@ -46,20 +46,43 @@ class TxtParser(private val file: File) : BookParser {
             return
         }
 
+        val isUtf16 = (charset == Charsets.UTF_16LE || charset == Charsets.UTF_16BE)
         RandomAccessFile(file, "r").use { raf ->
             var start = 0L
             var partIdx = 1
             val probe = ByteArray(2048)
             while (start < len) {
                 var end = (start + chunkTarget).coerceAtMost(len)
+                if (isUtf16 && end < len && (end and 1L) != 0L) end -= 1L
                 if (end < len) {
                     raf.seek(end)
                     val read = raf.read(probe)
                     var advance = 0
-                    for (i in 0 until read) {
-                        if (probe[i] == '\n'.code.toByte()) {
-                            advance = i + 1
-                            break
+                    if (isUtf16) {
+                        val b0 = if (charset == Charsets.UTF_16LE) 0x0A.toByte() else 0x00.toByte()
+                        val b1 = if (charset == Charsets.UTF_16LE) 0x00.toByte() else 0x0A.toByte()
+                        var i = 0
+                        while (i + 1 < read) {
+                            if (probe[i] == b0 && probe[i + 1] == b1) {
+                                advance = i + 2
+                                break
+                            }
+                            i += 2
+                        }
+                    } else {
+                        var foundNl = false
+                        for (i in 0 until read) {
+                            if (probe[i] == '\n'.code.toByte()) {
+                                advance = i + 1
+                                foundNl = true
+                                break
+                            }
+                        }
+                        if (!foundNl && charset == Charsets.UTF_8) {
+                            // Never split in the middle of a UTF-8 multi-byte character
+                            while (advance < read && (probe[advance].toInt() and 0xC0) == 0x80) {
+                                advance++
+                            }
                         }
                     }
                     end = (end + advance).coerceAtMost(len)
@@ -142,7 +165,7 @@ class TxtParser(private val file: File) : BookParser {
 
     private fun plainTextToHtml(text: String): String {
         val sb = StringBuilder(text.length + 256)
-        val paras = text.replace("\r\n", "\n").replace('\r', '\n').split(Regex("\n\\s*\n+"))
+        val paras = text.replace("\r\n", "\n").replace('\r', '\n').split(BLANK_LINE_REGEX)
         for (raw in paras) {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) continue
@@ -160,6 +183,7 @@ class TxtParser(private val file: File) : BookParser {
 
     companion object {
         private val CHAPTER_HEADING = Regex("^(chapter|part|book|prologue|epilogue)\\b.*$", RegexOption.IGNORE_CASE)
+        private val BLANK_LINE_REGEX = Regex("\n\\s*\n+")
 
         fun escapeHtml(s: String): String = s
             .replace("&", "&amp;")

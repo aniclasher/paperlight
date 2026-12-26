@@ -16,8 +16,6 @@ import java.util.zip.ZipFile
 
 object BookImporter {
 
-    data class FolderImportResult(val added: Int, val skipped: Int, val filteredOut: Int, val folderName: String)
-
     data class DiscoveredBook(
         val name: String,
         val format: BookFormat,
@@ -45,7 +43,6 @@ object BookImporter {
         knownSize: Long = -1L,
         skipDuplicates: Boolean = false
     ): Book? {
-        val booksDir = File(context.filesDir, "books").apply { mkdirs() }
         val displayName = knownName ?: queryDisplayName(context, uri) ?: "Book_${System.currentTimeMillis()}"
         val ext = displayName.substringAfterLast('.', "").lowercase()
         val format = BookFormat.fromExtension(ext) ?: inferFormatFromMime(context.contentResolver.getType(uri))
@@ -77,7 +74,7 @@ object BookImporter {
             storedRef = uri.toString()
             // Stream once to cacheDir ONLY to read title/author/cover, then delete immediately!
             val tmpDir = File(context.cacheDir, "import_probe").apply { mkdirs() }
-            val probe = File(tmpDir, "probe.${format.name.lowercase()}")
+            val probe = File(tmpDir, "probe_${System.nanoTime()}.${format.name.lowercase()}")
             var copiedSize = knownSize.coerceAtLeast(0L)
             val ok = try {
                 context.contentResolver.openInputStream(uri)?.use { input ->
@@ -119,13 +116,16 @@ object BookImporter {
         var chapterCount = 1
 
         if (tempForMeta != null) {
-            extractMetadata(tempForMeta, format, safeBase, coverCache, lowRam).let { meta ->
-                meta.title?.let { title = it }
-                meta.author?.let { author = it }
-                coverPath = meta.coverPath
-                chapterCount = meta.chapterCount
+            try {
+                extractMetadata(tempForMeta, format, safeBase, coverCache, lowRam).let { meta ->
+                    meta.title?.let { title = it }
+                    meta.author?.let { author = it }
+                    coverPath = meta.coverPath
+                    chapterCount = meta.chapterCount
+                }
+            } finally {
+                if (isTempFile) runCatching { tempForMeta.delete() }
             }
-            if (isTempFile) tempForMeta.delete()
         }
 
         val book = Book(
@@ -171,16 +171,22 @@ object BookImporter {
                             chapterCount = renderer.pageCount.coerceAtLeast(1)
                             if (renderer.pageCount > 0) {
                                 val page = renderer.openPage(0)
-                                val targetW = 300
-                                val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * targetW)
-                                    .toInt().coerceIn(200, 520)
-                                val cfg = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-                                val bmp = Bitmap.createBitmap(targetW, targetH, cfg)
-                                bmp.eraseColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                page.close()
-                                coverPath = coverCache.saveCoverBitmap(safeBase, bmp)
-                                bmp.recycle()
+                                try {
+                                    val targetW = 300
+                                    val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * targetW)
+                                        .toInt().coerceIn(200, 520)
+                                    val cfg = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+                                    val bmp = Bitmap.createBitmap(targetW, targetH, cfg)
+                                    try {
+                                        bmp.eraseColor(Color.WHITE)
+                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        coverPath = coverCache.saveCoverBitmap(safeBase, bmp)
+                                    } finally {
+                                        bmp.recycle()
+                                    }
+                                } finally {
+                                    page.close()
+                                }
                             }
                         }
                     }
@@ -217,100 +223,6 @@ object BookImporter {
             }
         }
         return ExtractedMeta(title, author, coverPath, chapterCount)
-    }
-
-    /**
-     * Recursively imports all supported ebooks from a Storage Access Framework folder tree URI
-     * using pure Android DocumentsContract (zero DocumentFile/AndroidX bloat).
-     */
-    fun importFolderTree(
-        context: Context,
-        treeUri: Uri,
-        db: BookDatabase,
-        coverCache: CoverCache,
-        lowRam: Boolean,
-        libraryId: Long,
-        filter: ImportFilter = ImportFilter(),
-        onProgress: ((found: Int, currentName: String) -> Unit)? = null
-    ): FolderImportResult {
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val folderName = queryTreeDisplayName(context, treeUri, rootDocId)
-            ?: rootDocId.substringAfterLast(':').substringAfterLast('/').ifEmpty { "Folder Library" }
-
-        val excludedKw = filter.excludedFolderKeywords
-            .split(',')
-            .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() }
-        val minBytes = filter.minSizeKb * 1024L
-        val maxBytes = if (filter.maxSizeMb > 0L) filter.maxSizeMb * 1024L * 1024L else Long.MAX_VALUE
-
-        var added = 0
-        var skipped = 0
-        var filteredOut = 0
-        var seen = 0
-        val stack = ArrayDeque<Pair<String, Int>>() // (docId, depth)
-        stack.addLast(rootDocId to 0)
-        val visited = HashSet<String>()
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE
-        )
-
-        while (stack.isNotEmpty() && seen < 1200) {
-            val (dirId, depth) = stack.removeLast()
-            if (!visited.add(dirId)) continue
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirId)
-            try {
-                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
-                    while (c.moveToNext() && seen < 1200) {
-                        val docId = c.getString(0) ?: continue
-                        val name = c.getString(1) ?: continue
-                        val mime = c.getString(2) ?: ""
-                        val size = if (c.isNull(3)) -1L else c.getLong(3)
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            if (!filter.includeSubfolders) continue
-                            if (filter.maxDepth > 0 && depth >= filter.maxDepth) continue
-                            if (filter.excludeHidden && name.startsWith(".")) continue
-                            val lowerDir = name.lowercase()
-                            if (excludedKw.any { lowerDir.contains(it) }) continue
-                            stack.addLast(docId to (depth + 1))
-                        } else {
-                            val ext = name.substringAfterLast('.', "").lowercase()
-                            val fmt = BookFormat.fromExtension(ext) ?: inferFormatFromMime(mime)
-                            if (fmt != null) {
-                                if (fmt !in filter.formats) {
-                                    filteredOut++
-                                    continue
-                                }
-                                if (size >= 0L && (size < minBytes || size > maxBytes)) {
-                                    filteredOut++
-                                    continue
-                                }
-                                seen++
-                                onProgress?.invoke(seen, name)
-                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                                val imported = importUri(
-                                    context = context,
-                                    uri = docUri,
-                                    db = db,
-                                    coverCache = coverCache,
-                                    lowRam = lowRam,
-                                    libraryId = libraryId,
-                                    knownName = name,
-                                    knownSize = size,
-                                    skipDuplicates = filter.skipDuplicates
-                                )
-                                if (imported != null) added++ else skipped++
-                            }
-                        }
-                    }
-                }
-            } catch (_: Throwable) {
-            }
-        }
-        return FolderImportResult(added, skipped, filteredOut, folderName)
     }
 
     /**
@@ -357,98 +269,6 @@ object BookImporter {
         )
         val id = db.insertBook(book)
         return book.copy(id = id)
-    }
-
-    /**
-     * Walks primary external storage (+ mounted SD cards) with the user's ImportFilter.
-     * Always skips Paperlight's own app-private directory to prevent re-importing copied books.
-     */
-    fun importWholeDevice(
-        context: Context,
-        db: BookDatabase,
-        coverCache: CoverCache,
-        lowRam: Boolean,
-        libraryId: Long,
-        filter: ImportFilter,
-        onProgress: ((found: Int, currentName: String) -> Unit)? = null
-    ): FolderImportResult {
-        val roots = LinkedHashSet<File>()
-        @Suppress("DEPRECATION")
-        val primary = android.os.Environment.getExternalStorageDirectory()
-        if (primary != null && primary.exists() && primary.canRead()) roots.add(primary)
-        // Check secondary storage / SD cards via getExternalFilesDirs path extraction
-        context.getExternalFilesDirs(null)?.forEach { extDir ->
-            if (extDir != null) {
-                val path = extDir.absolutePath
-                val marker = path.indexOf("/Android/")
-                if (marker > 0) {
-                    val volRoot = File(path.substring(0, marker))
-                    if (volRoot.exists() && volRoot.canRead()) roots.add(volRoot)
-                }
-            }
-        }
-
-        val excludedKw = filter.excludedFolderKeywords
-            .split(',')
-            .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() }
-        val minBytes = filter.minSizeKb * 1024L
-        val maxBytes = if (filter.maxSizeMb > 0L) filter.maxSizeMb * 1024L * 1024L else Long.MAX_VALUE
-        val ownFilesPath = context.filesDir.absolutePath
-
-        var added = 0
-        var skipped = 0
-        var filteredOut = 0
-        var seen = 0
-        val stack = ArrayDeque<Pair<File, Int>>()
-        for (r in roots) stack.addLast(r to 0)
-        val visited = HashSet<String>()
-
-        while (stack.isNotEmpty() && seen < 1500) {
-            val (dir, depth) = stack.removeLast()
-            val canon = try { dir.canonicalPath } catch (_: Throwable) { dir.absolutePath }
-            if (!visited.add(canon)) continue
-            if (canon.startsWith(ownFilesPath)) continue
-
-            val children = try { dir.listFiles() } catch (_: Throwable) { null } ?: continue
-            for (child in children) {
-                if (seen >= 1500) break
-                val name = child.name
-                if (child.isDirectory) {
-                    if (!filter.includeSubfolders) continue
-                    if (filter.maxDepth > 0 && depth >= filter.maxDepth) continue
-                    if (filter.excludeHidden && name.startsWith(".")) continue
-                    val lowerDir = name.lowercase()
-                    if (excludedKw.any { lowerDir == it || lowerDir.contains(it) }) continue
-                    stack.addLast(child to (depth + 1))
-                } else if (child.isFile) {
-                    val ext = name.substringAfterLast('.', "").lowercase()
-                    val fmt = BookFormat.fromExtension(ext) ?: continue
-                    if (fmt !in filter.formats) {
-                        filteredOut++
-                        continue
-                    }
-                    val size = child.length()
-                    if (size < minBytes || size > maxBytes) {
-                        filteredOut++
-                        continue
-                    }
-                    seen++
-                    onProgress?.invoke(seen, name)
-                    val imported = importLocalFile(
-                        context = context,
-                        srcFile = child,
-                        db = db,
-                        coverCache = coverCache,
-                        lowRam = lowRam,
-                        libraryId = libraryId,
-                        skipDuplicates = filter.skipDuplicates
-                    )
-                    if (imported != null) added++ else skipped++
-                }
-            }
-        }
-        return FolderImportResult(added, skipped, filteredOut, "Whole Device")
     }
 
     /** Fast scan-only pass for a SAF folder tree (copies nothing until user picks items to import). */

@@ -31,6 +31,7 @@ class MarkdownParser(private val file: File) : BookParser {
         val lines = raw.replace("\r\n", "\n").split('\n')
 
         var curTitle = title ?: "Document"
+        var curLevel = 0
         val curBuf = StringBuilder()
         var foundFirstHeading = false
 
@@ -44,17 +45,18 @@ class MarkdownParser(private val file: File) : BookParser {
                 if (curBuf.isNotBlank() && chapters.size < 200) {
                     val idx = chapters.size
                     chapters.add(curTitle to curBuf.toString())
-                    tocList.add(TocItem(curTitle, idx, if (line.startsWith("## ")) 1 else 0))
+                    tocList.add(TocItem(curTitle, idx, curLevel))
                     curBuf.setLength(0)
                 }
                 curTitle = h
+                curLevel = if (line.startsWith("## ")) 1 else 0
             }
             curBuf.append(line).append('\n')
         }
         if (curBuf.isNotBlank() || chapters.isEmpty()) {
             val idx = chapters.size
             chapters.add(curTitle to curBuf.toString())
-            tocList.add(TocItem(curTitle, idx, 0))
+            tocList.add(TocItem(curTitle, idx, curLevel))
         }
     }
 
@@ -146,7 +148,7 @@ class MarkdownParser(private val file: File) : BookParser {
                     if (!inList) { sb.append("<ul>"); inList = true }
                     sb.append("<li>").append(inlineMd(trimmed.drop(2))).append("</li>")
                 }
-                Regex("^\\d+\\.\\s+.*").matches(trimmed) -> {
+                ORDERED_LIST_REGEX.matches(trimmed) -> {
                     if (!inList) { sb.append("<ul>"); inList = true }
                     sb.append("<li>").append(inlineMd(trimmed.substringAfter('.').trim())).append("</li>")
                 }
@@ -163,9 +165,16 @@ class MarkdownParser(private val file: File) : BookParser {
 
     private fun inlineMd(raw: String): String {
         var s = TxtParser.escapeHtml(raw)
-        s = s.replace(Regex("`([^`]+)`"), "<code>$1</code>")
-        s = s.replace(Regex("\\*\\*([^*]+)\\*\\*"), "<b>$1</b>")
-        s = s.replace(Regex("\\*([^*]+)\\*"), "<i>$1</i>")
+        s = INLINE_CODE_REGEX.replace(s, "<code>$1</code>")
+        s = BOLD_STAR_REGEX.replace(s, "<b>$1</b>")
+        s = ITALIC_STAR_REGEX.replace(s, "<i>$1</i>")
         return s
+    }
+
+    companion object {
+        private val ORDERED_LIST_REGEX = Regex("^\\d+\\.\\s+.*")
+        private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
+        private val BOLD_STAR_REGEX = Regex("\\*\\*([^*]+)\\*\\*")
+        private val ITALIC_STAR_REGEX = Regex("\\*([^*]+)\\*")
     }
 }

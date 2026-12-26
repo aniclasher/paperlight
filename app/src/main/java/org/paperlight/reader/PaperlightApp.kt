@@ -34,7 +34,7 @@ class PaperlightApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_MODERATE || level >= TRIM_MEMORY_BACKGROUND) {
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
             coverCache.evictAll()
         }
     }

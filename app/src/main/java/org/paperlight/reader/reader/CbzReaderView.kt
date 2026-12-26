@@ -106,10 +106,23 @@ class CbzReaderView(
             if (isDraggingBrightness) return true
             val frac = e.x / width.coerceAtLeast(1)
             val rtl = prefs.cbzRtlMode
-            when {
-                frac < 0.30f -> if (rtl) nextPage() else prevPage()
-                frac > 0.70f -> if (rtl) prevPage() else nextPage()
-                else -> onCenterTap?.invoke()
+            val goLeft = { if (rtl) nextPage() else prevPage() }
+            val goRight = { if (rtl) prevPage() else nextPage() }
+            when (prefs.tapZoneMode) {
+                1 -> when {
+                    frac < 0.30f -> goRight()
+                    frac > 0.70f -> goLeft()
+                    else -> onCenterTap?.invoke()
+                }
+                2 -> when {
+                    frac < 0.30f || frac > 0.70f -> nextPage()
+                    else -> onCenterTap?.invoke()
+                }
+                else -> when {
+                    frac < 0.30f -> goLeft()
+                    frac > 0.70f -> goRight()
+                    else -> onCenterTap?.invoke()
+                }
             }
             return true
         }
@@ -178,6 +191,7 @@ class CbzReaderView(
 
     fun goToPage(page: Int) {
         val safe = page.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
+        if (safe == currentPage && currentBitmap != null && currentBitmap?.isRecycled == false) return
         val visualDir = if (safe > currentPage) (if (prefs.cbzRtlMode) -1 else 1) else (if (prefs.cbzRtlMode) 1 else -1)
         currentPage = safe
         scale = 1f
@@ -226,14 +240,22 @@ class CbzReaderView(
             }
 
             if (!lowRam && !released.get() && loadGen.get() == gen) {
-                if (pageIdx + 1 < entries.size) decodeOrGetCached(pageIdx + 1, vw, vh, false)
-                if (loadGen.get() == gen && pageIdx - 1 >= 0) decodeOrGetCached(pageIdx - 1, vw, vh, false)
+                postDelayed({
+                    if (released.get() || loadGen.get() != gen) return@postDelayed
+                    decodeExecutor.execute {
+                        if (released.get() || loadGen.get() != gen) return@execute
+                        if (pageIdx + 1 < entries.size) decodeOrGetCached(pageIdx + 1, vw, vh, false)
+                        if (!released.get() && loadGen.get() == gen && pageIdx - 1 >= 0) {
+                            decodeOrGetCached(pageIdx - 1, vw, vh, false)
+                        }
+                    }
+                }, 80L)
             }
         }
     }
 
     private fun decodeOrGetCached(pageIdx: Int, vw: Int, vh: Int, lowRam: Boolean): Bitmap? {
-        val cached = pageCache[pageIdx]
+        val cached = synchronized(drawLock) { pageCache[pageIdx] }
         if (cached != null && !cached.isRecycled) return cached
         val zf = zip ?: return null
         val entry = entries.getOrNull(pageIdx) ?: return null
@@ -244,9 +266,13 @@ class CbzReaderView(
             val bmp = CoverCache.decodeDownsampledBytes(bytes, reqW, reqH, lowRam) ?: return null
 
             val maxEntries = if (lowRam) 1 else 3
-            pageCache[pageIdx] = bmp
-            val it = pageCache.entries.iterator()
             synchronized(drawLock) {
+                if (released.get()) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                    return null
+                }
+                pageCache[pageIdx] = bmp
+                val it = pageCache.entries.iterator()
                 while (pageCache.size > maxEntries && it.hasNext()) {
                     val eldest = it.next()
                     if (eldest.key != pageIdx && eldest.value !== currentBitmap && eldest.value !== prevBitmap) {

@@ -1,8 +1,15 @@
 # Paperlight
 
-> **v1.3.1** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
+> **v1.3.2** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
 Paperlight is an offline-first ebook reader built for **instant loading**, **buttery-smooth page turns**, **low memory usage (2 GB RAM friendly)**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
+
+## What's New in v1.3.2
+
+- **Search highlight fix in image-rich chapters**: Fixed a v1.3.1 regression where search match highlighting did not render in chapters containing inline images when line spacing was not `1.0x`.
+- **Parser & format bug fixes**: Fixed UTF-16 `.txt` chapter slicing corruption and UTF-8 multi-byte boundary splits, fixed truncated FB2 `<binary>` Base64 covers spanning multiple XML chunks, and fixed off-by-one Markdown TOC heading levels.
+- **Reader & gallery stability**: Synchronized CBZ page cache access, deferred CBZ neighbor prefetch for instant first-page paint, respected tap-zone modes across CBZ and WebView readers, fixed WebView Follow System Dark Mode + Condensed font + Bold text, moved Image Gallery SAF loading off the main thread, added tap-to-toggle chrome and proper Back navigation from Grid view, and guarded lifecycle callbacks against post-destroy leaks.
+- **Crash, RAM & cleanup improvements**: Guarded cover palette hashing against `Int.MIN_VALUE`, dynamically resized `CoverCache` when toggling 2 GB RAM Safe Mode, tuned `onTrimMemory`, hoisted hot-path `Regex` allocations, and removed ~180 lines of dead import code and unused resources.
 
 ## What's New in v1.3.1
 

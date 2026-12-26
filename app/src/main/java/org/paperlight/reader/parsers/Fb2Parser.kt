@@ -42,6 +42,7 @@ class Fb2Parser(private val file: File) : BookParser {
             var inTitleTag = false
             var inBinary = false
             var binaryId: String? = null
+            val binaryBuf = StringBuilder()
             var coverId: String? = null
             val firstName = StringBuilder()
             val lastName = StringBuilder()
@@ -85,6 +86,7 @@ class Fb2Parser(private val file: File) : BookParser {
                                 if (coverId != null && id == coverId) {
                                     inBinary = true
                                     binaryId = id
+                                    binaryBuf.setLength(0)
                                 }
                             }
                         }
@@ -94,11 +96,7 @@ class Fb2Parser(private val file: File) : BookParser {
                         val cur = tagStack.lastOrNull() ?: ""
                         when {
                             inBinary && binaryId != null -> {
-                                try {
-                                    coverBytes = Base64.decode(text, Base64.DEFAULT)
-                                } catch (_: Throwable) {
-                                }
-                                inBinary = false
+                                binaryBuf.append(text)
                             }
                             inTitleInfo && cur == "book-title" && title == null -> title = text.trim()
                             inAuthor && cur == "first-name" -> firstName.append(text.trim())
@@ -127,7 +125,17 @@ class Fb2Parser(private val file: File) : BookParser {
                             "p" -> if (inSection && !inTitleTag) secHtml.append("</p>")
                             "emphasis" -> if (inSection && !inTitleTag) secHtml.append("</i>")
                             "strong" -> if (inSection && !inTitleTag) secHtml.append("</b>")
-                            "binary" -> inBinary = false
+                            "binary" -> {
+                                if (inBinary && binaryId != null && binaryBuf.isNotEmpty()) {
+                                    try {
+                                        coverBytes = Base64.decode(binaryBuf.toString(), Base64.DEFAULT)
+                                    } catch (_: Throwable) {
+                                    }
+                                    binaryBuf.setLength(0)
+                                }
+                                inBinary = false
+                                binaryId = null
+                            }
                         }
                     }
                 }

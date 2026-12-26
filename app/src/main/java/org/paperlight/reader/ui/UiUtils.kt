@@ -17,7 +17,6 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.ImageView
 import org.paperlight.reader.data.ReadingTheme
-import kotlin.math.abs
 
 object UiUtils {
 
@@ -155,6 +154,8 @@ object UiUtils {
         view.requestApplyInsets()
     }
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     private val COVER_PALETTES = arrayOf(
         intArrayOf(Color.parseColor("#2F5D50"), Color.parseColor("#F7F3EA")),
         intArrayOf(Color.parseColor("#3B4D6B"), Color.parseColor("#F4F6FA")),
@@ -173,7 +174,8 @@ object UiUtils {
         private val formatLabel: String
     ) : Drawable() {
 
-        private val palette = COVER_PALETTES[abs(title.hashCode()) % COVER_PALETTES.size]
+        private val palette = COVER_PALETTES[(title.hashCode() and 0x7FFFFFFF) % COVER_PALETTES.size]
+        private val titleWords: List<String> = title.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette[0] }
         private val spinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(42, 0, 0, 0) }
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -232,7 +234,7 @@ object UiUtils {
             val tSize = (b.width() * 0.115f).coerceIn(13f, 28f)
             titlePaint.textSize = tSize
             val maxW = (b.width() - pad * 2.7f).coerceAtLeast(40f)
-            val words = title.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val words = titleWords
             val lines = ArrayList<String>()
             var cur = ""
             fun pushWord(word: String) {

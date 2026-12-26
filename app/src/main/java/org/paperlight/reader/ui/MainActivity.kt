@@ -89,6 +89,11 @@ class MainActivity : Activity() {
         intent?.let { handleIncomingIntent(it) }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
     override fun onResume() {
         super.onResume()
         val historySetting = app.prefs.showHistoryTab

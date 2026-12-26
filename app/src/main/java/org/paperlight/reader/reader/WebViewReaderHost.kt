@@ -46,10 +46,21 @@ class WebViewReaderHost(
                     val dy = kotlin.math.abs(ev.y - downY)
                     if (dx < 18f && dy < 18f) {
                         val frac = ev.x / width.coerceAtLeast(1)
-                        when {
-                            frac < 0.25f -> onRequestPrevChapter()
-                            frac > 0.75f -> onRequestNextChapter()
-                            else -> onCenterTap()
+                        when (prefs.tapZoneMode) {
+                            1 -> when {
+                                frac < 0.25f -> onRequestNextChapter()
+                                frac > 0.75f -> onRequestPrevChapter()
+                                else -> onCenterTap()
+                            }
+                            2 -> when {
+                                frac < 0.25f || frac > 0.75f -> onRequestNextChapter()
+                                else -> onCenterTap()
+                            }
+                            else -> when {
+                                frac < 0.25f -> onRequestPrevChapter()
+                                frac > 0.75f -> onRequestNextChapter()
+                                else -> onCenterTap()
+                            }
                         }
                         return@setOnTouchListener true
                     }
@@ -60,21 +71,23 @@ class WebViewReaderHost(
     }
 
     fun renderChapterHtml(rawHtml: String) {
-        val theme = prefs.theme
+        val theme = prefs.effectiveTheme(context)
         val bg = String.format("#%06X", 0xFFFFFF and theme.bg)
         val fg = String.format("#%06X", 0xFFFFFF and theme.text)
         val accent = String.format("#%06X", 0xFFFFFF and theme.accent)
         val font = when (prefs.fontFamily) {
             org.paperlight.reader.data.FontFamilyOption.SANS -> "sans-serif"
+            org.paperlight.reader.data.FontFamilyOption.CONDENSED -> "'Roboto Condensed', 'Arial Narrow', sans-serif"
             org.paperlight.reader.data.FontFamilyOption.MONO -> "monospace"
             else -> "serif"
         }
+        val weight = if (prefs.boldText) "600" else "400"
         val align = if (prefs.justifyText) "justify" else "left"
         val indent = if (prefs.firstLineIndent) "1.4em" else "0"
         val styled = """
             <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
             <style>
-              body { background:$bg; color:$fg; font-family:$font; font-size:${prefs.fontSizeSp}px;
+              body { background:$bg; color:$fg; font-family:$font; font-weight:$weight; font-size:${prefs.fontSizeSp}px;
                      line-height:${prefs.lineSpacingMult}; margin:${prefs.marginVerticalDp}px ${prefs.marginHorizontalDp}px;
                      text-align:$align; }
               p { text-indent:$indent; margin:0 0 ${prefs.paragraphSpacingDp}px 0; }
