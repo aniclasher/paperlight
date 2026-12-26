@@ -38,6 +38,7 @@ import org.paperlight.reader.data.Book
 import org.paperlight.reader.data.BookFormat
 import org.paperlight.reader.data.BookSource
 import org.paperlight.reader.data.Bookmark
+import org.paperlight.reader.data.BundledFonts
 import org.paperlight.reader.data.EngineMode
 import org.paperlight.reader.data.FontFamilyOption
 import org.paperlight.reader.data.ReadingTheme
@@ -681,7 +682,8 @@ class ReaderActivity : Activity() {
                         currentChapterLen = chapterCharLength.coerceAtLeast(1)
                         val p = parser
                         val prog = p?.estimateProgress(currentChapterIdx, charOffset, currentChapterLen) ?: 0f
-                        val label = "${p?.chapterTitle(currentChapterIdx) ?: ""}  ·  ${pageIndex + 1}/$pageCount"
+                        val chTitle = p?.chapterTitle(currentChapterIdx)?.trim().orEmpty()
+                        val label = if (chTitle.isNotEmpty()) "$chTitle  ·  ${pageIndex + 1}/$pageCount" else "${pageIndex + 1}/$pageCount"
                         val remChars = (currentChapterLen - charOffset).coerceAtLeast(0)
                         updateStatus(currentChapterIdx, p?.chapterCount ?: 1, prog, label, remainingChars = remChars)
                         scheduleSave()
@@ -741,6 +743,18 @@ class ReaderActivity : Activity() {
                     loadedTf = runCatching { Typeface.createFromFile(outFile) }.getOrNull()
                     if (loadedTf != null) {
                         loadedName = primary.familyName
+                    }
+                }
+            }
+
+            if (loadedTf == null && report.referencedFamilies.isNotEmpty()) {
+                for (fam in report.referencedFamilies) {
+                    val matched = BundledFonts.matchBundledOption(fam) ?: continue
+                    val tf = BundledFonts.getTypeface(this, matched)
+                    if (tf != null) {
+                        loadedTf = tf
+                        loadedName = BundledFonts.displayNameFor(matched)
+                        break
                     }
                 }
             }
@@ -873,7 +887,9 @@ class ReaderActivity : Activity() {
                 if (activeEngineMode == EngineMode.WEBVIEW) {
                     webViewHost?.renderChapterHtml(ch.html)
                     val prog = p.estimateProgress(safeIdx, 0, 1)
-                    updateStatus(safeIdx, p.chapterCount, prog, "${ch.title}  ·  Ch ${safeIdx + 1}/${p.chapterCount}", remainingChars = -1)
+                    val chTitle = ch.title.trim()
+                    val label = if (chTitle.isNotEmpty()) "$chTitle  ·  Ch ${safeIdx + 1}/${p.chapterCount}" else "Ch ${safeIdx + 1}/${p.chapterCount}"
+                    updateStatus(safeIdx, p.chapterCount, prog, label, remainingChars = -1)
                     scheduleSave()
                 } else if (spanned != null) {
                     engineView?.setChapterContent(spanned, charOffset, goToLastPage, highlightQuery)
@@ -906,25 +922,33 @@ class ReaderActivity : Activity() {
                 lowRam = app.prefs.lowRamMode,
                 resourceLoader = ch.resourceLoader,
                 imageKeyResolver = ch.imageKeyResolver,
-                maxImageHeightPx = maxImgH
+                maxImageHeightPx = maxImgH,
+                lineSpacingMult = app.prefs.lineSpacingMult
             )
         )
     }
 
     private fun prefetchAdjacentChapters(centerIdx: Int) {
         val p = parser ?: return
-        if (app.prefs.lowRamMode || activeEngineMode == EngineMode.WEBVIEW) return
-        // Prune chapters further than 1 away so memory stays tiny
-        val keep = setOf(centerIdx - 1, centerIdx + 1)
+        if (activeEngineMode == EngineMode.WEBVIEW) return
+        val lowRam = app.prefs.lowRamMode
+        // Even on 2 GB RAM devices, keep 1 tiny text-only slot for the next chapter (~50 KB RAM, zero bitmaps)
+        // so turning chapters feels instant instead of stalling on ZIP/parse overhead.
+        val targets = if (lowRam) listOf(centerIdx + 1) else listOf(centerIdx + 1, centerIdx - 1)
+        val keep = targets.toSet()
         prefetchedChapters.keys.removeAll { it !in keep }
 
-        val targets = listOf(centerIdx + 1, centerIdx - 1)
+        val maxHtmlLen = if (lowRam) 64_000 else 180_000
         for (idx in targets) {
             if (idx !in 0 until p.chapterCount || prefetchedChapters.containsKey(idx)) continue
             app.ioExecutor.execute {
                 try {
                     val ch = p.readChapter(idx)
-                    if (ch.html.length <= 180_000) {
+                    if (ch.html.length <= maxHtmlLen) {
+                        // In low-RAM mode, skip chapters that embed inline images to avoid caching bitmaps
+                        if (lowRam && (ch.html.contains("<img", ignoreCase = true) || ch.html.contains("<image", ignoreCase = true))) {
+                            return@execute
+                        }
                         val sp = parseChapterSpanned(ch)
                         prefetchedChapters[idx] = PrefetchedChapter(ch, sp)
                     }
@@ -1223,7 +1247,11 @@ class ReaderActivity : Activity() {
         val b = book ?: return
         val label = when (b.format) {
             BookFormat.PDF, BookFormat.CBZ -> "Page ${currentChapterIdx + 1}"
-            else -> "${parser?.chapterTitle(currentChapterIdx) ?: "Ch ${currentChapterIdx + 1}"} · ${(lastGlobalProgress * 100f).toInt()}%"
+            else -> {
+                val chTitle = parser?.chapterTitle(currentChapterIdx)?.trim().orEmpty()
+                val pct = (lastGlobalProgress * 100f).toInt()
+                if (chTitle.isNotEmpty()) "$chTitle · $pct%" else "Bookmark · $pct%"
+            }
         }
         app.db.addBookmark(Bookmark(bookId = b.id, chapterIndex = currentChapterIdx, charOffset = currentCharOffset, label = label))
         bookmarkBtn.setImageResource(R.drawable.ic_bookmark)
@@ -1590,14 +1618,51 @@ class ReaderActivity : Activity() {
         }
         sheet.addView(themeRow)
 
-        // Font Family (2 clean rows: Book, Serif, Sans / Cond, Mono, TTF…)
+        // Font Family (3 clean rows: Book/Serif/Sans, Garamond/Baskerville/Lora, Crimson/Cond/Mono + TTF button)
         val fontHeaderSuffix = if (bookFontName != null && (app.prefs.useBookEmbeddedFonts || app.prefs.fontFamily == FontFamilyOption.BOOK)) {
             " · $bookFontName"
         } else ""
-        sheet.addView(sheetLabel("FONT$fontHeaderSuffix", theme))
+        val fontHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        fontHeaderRow.addView(sheetLabel("FONT$fontHeaderSuffix", theme).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        fontHeaderRow.addView(TextView(this).apply {
+            text = if (app.prefs.fontFamily == FontFamilyOption.CUSTOM && app.prefs.customFontPath != null) "Custom TTF ✓" else "TTF…"
+            textSize = 10.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(if (app.prefs.fontFamily == FontFamilyOption.CUSTOM && app.prefs.customFontPath != null) Color.WHITE else theme.accent)
+            background = UiUtils.roundedBg(
+                if (app.prefs.fontFamily == FontFamilyOption.CUSTOM && app.prefs.customFontPath != null) theme.accent else Color.TRANSPARENT,
+                7f,
+                this@ReaderActivity,
+                theme.accent,
+                1f
+            )
+            setPadding(UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 3f), UiUtils.dp(this@ReaderActivity, 8f), UiUtils.dp(this@ReaderActivity, 3f))
+            setOnClickListener {
+                if (app.prefs.customFontPath == null) {
+                    pickCustomFont()
+                } else {
+                    app.prefs.useBookEmbeddedFonts = false
+                    app.prefs.fontFamily = FontFamilyOption.CUSTOM
+                    applyLiveStyle()
+                    showStyleSheet()
+                }
+            }
+            setOnLongClickListener {
+                pickCustomFont()
+                true
+            }
+        })
+        sheet.addView(fontHeaderRow)
         val orderedFonts = listOf(
             FontFamilyOption.BOOK, FontFamilyOption.SERIF, FontFamilyOption.SANS,
-            FontFamilyOption.CONDENSED, FontFamilyOption.MONO, FontFamilyOption.CUSTOM
+            FontFamilyOption.GARAMOND, FontFamilyOption.BASKERVILLE, FontFamilyOption.LORA,
+            FontFamilyOption.CRIMSON, FontFamilyOption.CONDENSED, FontFamilyOption.MONO
         )
         val usingEmbeddedNow = app.prefs.useBookEmbeddedFonts && bookTypeface != null
         for (rowStart in orderedFonts.indices step 3) {

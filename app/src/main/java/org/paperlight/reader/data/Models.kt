@@ -153,7 +153,11 @@ enum class FontFamilyOption(val label: String) {
     MONO("Mono"),
     CUSTOM("Custom"),
     BOOK("Book"),
-    CONDENSED("Cond");
+    CONDENSED("Cond"),
+    GARAMOND("Garamond"),
+    BASKERVILLE("Baskerville"),
+    LORA("Lora"),
+    CRIMSON("Crimson");
 
     companion object {
         fun fromOrdinal(ordinal: Int): FontFamilyOption =

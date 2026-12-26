@@ -21,7 +21,9 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.BackgroundColorSpan
 import android.text.style.LineHeightSpan
+import android.text.style.RelativeSizeSpan
 import android.text.style.ReplacementSpan
+import org.paperlight.reader.parsers.HtmlLiteParser
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -30,6 +32,7 @@ import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.OverScroller
 import org.paperlight.reader.PaperlightApp
+import org.paperlight.reader.data.BundledFonts
 import org.paperlight.reader.data.FontFamilyOption
 import org.paperlight.reader.data.PageTurnMode
 import org.paperlight.reader.data.PrefsManager
@@ -589,15 +592,47 @@ class ReaderEngineView(
         justify: Boolean,
         themeBg: Int
     ): LayoutResult {
-        // Prevent StaticLayout's lineSpacingMult from inflating inline image / rule / gap spans.
-        // Without this, a tall image gets multiplied by ~1.48x, adding huge empty whitespace and clipping the image.
-        val hasReplacementSpan = (text as? Spanned)?.let { sp ->
-            sp.getSpans(0, sp.length, ReplacementSpan::class.java).isNotEmpty()
-        } == true
-        val useCustomLineSpacing = hasReplacementSpan && spacingMult != 1f
-        val layoutText: CharSequence = if (useCustomLineSpacing) {
+        // Use native StaticLayout line spacing for all text-only chapters (fastest C++ path, zero span copy).
+        // Only engage TextLineSpacingSpan when a chapter contains tall/visual ReplacementSpans (images/rules),
+        // preventing lineSpacingMult from adding huge blank padding beneath inline illustrations.
+        val spanned = text as? Spanned
+        val repSpans = spanned?.getSpans(0, spanned.length, ReplacementSpan::class.java)
+        val hasVisualReplacementSpan = repSpans != null && repSpans.any { it !is HtmlLiteParser.ParagraphGapSpan }
+        val useCustomLineSpacing = hasVisualReplacementSpan && spacingMult != 1f
+
+        val layoutText: CharSequence = if (useCustomLineSpacing && spanned != null && repSpans != null) {
+            val repStarts = IntArray(repSpans.size)
+            val repEnds = IntArray(repSpans.size)
+            for (k in repSpans.indices) {
+                repStarts[k] = spanned.getSpanStart(repSpans[k])
+                repEnds[k] = spanned.getSpanEnd(repSpans[k])
+            }
+            val relSpans = spanned.getSpans(0, spanned.length, RelativeSizeSpan::class.java)
+            val relStarts = IntArray(relSpans.size)
+            val relEnds = IntArray(relSpans.size)
+            val relFactors = FloatArray(relSpans.size)
+            for (k in relSpans.indices) {
+                relStarts[k] = spanned.getSpanStart(relSpans[k])
+                relEnds[k] = spanned.getSpanEnd(relSpans[k])
+                relFactors[k] = relSpans[k].sizeChange
+            }
+            val baseFm = paint.fontMetricsInt
             SpannableString(text).apply {
-                setSpan(TextLineSpacingSpan(spacingMult), 0, length, Spannable.SPAN_INCLUSIVE_INCLUSIVE)
+                setSpan(
+                    TextLineSpacingSpan(
+                        mult = spacingMult,
+                        baseAscent = baseFm.ascent,
+                        baseDescent = baseFm.descent,
+                        baseTop = baseFm.top,
+                        baseBottom = baseFm.bottom,
+                        repStarts = repStarts,
+                        repEnds = repEnds,
+                        relStarts = relStarts,
+                        relEnds = relEnds,
+                        relFactors = relFactors
+                    ),
+                    0, length, Spannable.SPAN_INCLUSIVE_INCLUSIVE
+                )
             }
         } else {
             text
@@ -630,7 +665,24 @@ class ReaderEngineView(
         return LayoutResult(builtLayout, pageList, contentW, contentH, themeBg)
     }
 
-    private class TextLineSpacingSpan(private val mult: Float) : LineHeightSpan {
+    /**
+     * Allocation-free, idempotent LineHeightSpan.
+     * Always computes metrics from the immutable base FontMetricsInt snapshot instead of mutating
+     * the incoming `fm` relatively — Android's StaticLayout reuses the same `fm` instance across
+     * lines inside a paragraph, which otherwise causes line height to compound exponentially.
+     */
+    private class TextLineSpacingSpan(
+        private val mult: Float,
+        private val baseAscent: Int,
+        private val baseDescent: Int,
+        private val baseTop: Int,
+        private val baseBottom: Int,
+        private val repStarts: IntArray,
+        private val repEnds: IntArray,
+        private val relStarts: IntArray,
+        private val relEnds: IntArray,
+        private val relFactors: FloatArray
+    ) : LineHeightSpan {
         override fun chooseHeight(
             text: CharSequence,
             start: Int,
@@ -639,19 +691,29 @@ class ReaderEngineView(
             lineHeight: Int,
             fm: Paint.FontMetricsInt
         ) {
-            val spanned = text as? Spanned
-            if (spanned != null && end > start &&
-                spanned.getSpans(start, end, ReplacementSpan::class.java).isNotEmpty()
-            ) {
-                return
+            if (end <= start) return
+            // Skip lines containing any ReplacementSpan (images, rules, paragraph gaps) without allocating
+            for (k in repStarts.indices) {
+                if (repStarts[k] < end && repEnds[k] > start) return
             }
-            val origH = fm.descent - fm.ascent
+            var maxScale = 1f
+            for (k in relStarts.indices) {
+                if (relStarts[k] < end && relEnds[k] > start) {
+                    val f = relFactors[k]
+                    if (f > maxScale) maxScale = f
+                }
+            }
+            val origAsc = (baseAscent * maxScale).toInt()
+            val origDesc = (baseDescent * maxScale).toInt()
+            val origTop = (baseTop * maxScale).toInt()
+            val origBot = (baseBottom * maxScale).toInt()
+            val origH = origDesc - origAsc
             if (origH <= 0) return
             val extra = ((origH * (mult - 1f)) + 0.5f).toInt()
-            if (extra != 0) {
-                fm.descent = (fm.descent + extra).coerceAtLeast(fm.ascent + 1)
-                fm.bottom = (fm.bottom + extra).coerceAtLeast(fm.top + 1)
-            }
+            fm.ascent = origAsc
+            fm.top = origTop
+            fm.descent = (origDesc + extra).coerceAtLeast(origAsc + 1)
+            fm.bottom = (origBot + extra).coerceAtLeast(origTop + 1)
         }
     }
 
@@ -746,6 +808,10 @@ class ReaderEngineView(
             FontFamilyOption.SANS -> Typeface.SANS_SERIF
             FontFamilyOption.CONDENSED -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
             FontFamilyOption.MONO -> Typeface.MONOSPACE
+            FontFamilyOption.GARAMOND,
+            FontFamilyOption.BASKERVILLE,
+            FontFamilyOption.LORA,
+            FontFamilyOption.CRIMSON -> BundledFonts.getTypeface(context, prefs.fontFamily) ?: Typeface.SERIF
             FontFamilyOption.CUSTOM -> {
                 val p = prefs.customFontPath
                 if (!p.isNullOrEmpty()) {

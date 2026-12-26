@@ -1,8 +1,15 @@
 # Paperlight
 
-> **v1.3.2** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
+> **v1.3.3** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
 Paperlight is an offline-first ebook reader built for **instant loading**, **buttery-smooth page turns**, **low memory usage (2 GB RAM friendly)**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
+
+## What's New in v1.3.3
+
+- **Fixed exponential line-height gaps on multi-line paragraphs:** Used native `StaticLayout` line spacing for all text-only chapters and made `TextLineSpacingSpan` idempotent using an immutable `FontMetricsInt` snapshot (plus `RelativeSizeSpan` scaling) on image/rule chapters, eliminating the Android 10 `fm` compounding bug that caused 1–2 lines per page with huge gaps.
+- **Faster chapter transitions (especially in webnovels & 2 GB RAM Safe Mode):** Collapsed redundant empty `<p>&#160;</p>` spacer tags and duplicate trailing blank lines in `HtmlLiteParser`, removed per-line `getSpans()` allocations inside `TextLineSpacingSpan`, and enabled a single-slot text-only next-chapter prefetch in 2 GB RAM Safe Mode (~50 KB, zero cached bitmaps).
+- **Fixed chronological chapter labels (`Chapter N`) in the status strip:** `EpubParser.chapterTitle()` now uses an O(1) TOC title map, extracts inline `<h1>` headings for unmapped spine files (e.g. broken NCX entries), and falls back via binary search to the active preceding TOC section instead of showing synthetic spine numbers. Status bar and bookmark labels omit leading `·` separators when a title is empty.
+- **Bundled open-source light-novel fonts & smarter missing-font detection:** Added four lightweight static SIL OFL 1.1 serif fonts (**EB Garamond**, **Libre Baskerville**, **Lora**, and **Crimson Pro**, ~190 KB uncompressed total, with `OFL_LICENSES.txt`) selectable directly from the Display sheet (plus automatic matching when referenced by EPUB CSS). Expanded `EpubParser` fallback recognition for common desktop, monospace (`Consolas`, `Monaco`, `Menlo`, etc.), and CJK publisher font names (`KoPub*`, `Nanum*`, `Malgun*`, `Hiragino*`, `Yu Gothic/Mincho`, `MS Gothic/Mincho`, etc.) to eliminate noisy missing-font banners.
 
 ## What's New in v1.3.2
 

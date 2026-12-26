@@ -3,6 +3,7 @@ package org.paperlight.reader.parsers
 import org.paperlight.reader.data.BookFontInfo
 import org.paperlight.reader.data.BookFontReport
 import org.paperlight.reader.data.BookImageItem
+import org.paperlight.reader.data.BundledFonts
 import org.paperlight.reader.data.SearchHit
 import org.paperlight.reader.data.TocItem
 import org.xmlpull.v1.XmlPullParser
@@ -23,6 +24,10 @@ class EpubParser(private val file: File) : BookParser {
     private val manifest = HashMap<String, ManifestItem>()
     private val spine = ArrayList<SpineEntry>()
     private val tocList = ArrayList<TocItem>()
+    private var hasEmbeddedToc = false
+    private val tocTitleByChapter = HashMap<Int, String>()
+    private var sortedTocByChapter: List<TocItem> = emptyList()
+    private val cachedHeadingByChapter = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private var coverHref: String? = null
     private var approxChars: Long = 0L
     private val metadataMap = LinkedHashMap<String, String>()
@@ -77,7 +82,17 @@ class EpubParser(private val file: File) : BookParser {
                 }
             }
         }
-        if (tocList.isEmpty()) {
+        if (tocList.isNotEmpty()) {
+            hasEmbeddedToc = true
+            for (item in tocList) {
+                if (item.title.isNotBlank()) {
+                    tocTitleByChapter.putIfAbsent(item.chapterIndex, item.title.trim())
+                }
+            }
+            sortedTocByChapter = tocList
+                .filter { it.title.isNotBlank() }
+                .sortedBy { it.chapterIndex }
+        } else {
             spine.forEachIndexed { idx, s ->
                 tocList.add(TocItem(s.title, idx, 0))
             }
@@ -101,7 +116,11 @@ class EpubParser(private val file: File) : BookParser {
         val entry = spine[safeIdx]
         val chapterDir = if (entry.href.contains('/')) entry.href.substringBeforeLast('/') + "/" else ""
         val html = readZipText(zf, entry.href) ?: ""
-        val displayTitle = tocList.firstOrNull { it.chapterIndex == safeIdx }?.title ?: entry.title
+        // Cache inline <h1> heading only for spine files without an exact TOC title (e.g. broken NCX entries)
+        if (!tocTitleByChapter.containsKey(safeIdx) && !cachedHeadingByChapter.containsKey(safeIdx)) {
+            extractChapterHeading(html)?.let { cachedHeadingByChapter[safeIdx] = it }
+        }
+        val displayTitle = chapterTitle(safeIdx)
         return ChapterData(
             index = safeIdx,
             title = displayTitle,
@@ -262,6 +281,7 @@ class EpubParser(private val file: File) : BookParser {
         }
         val missing = ArrayList<String>()
         for (ref in referenced) {
+            if (BundledFonts.isCoveredByBundledFont(ref)) continue
             val normRef = normalizeFontName(ref)
             val matched = availableKeys.any { avail ->
                 avail == normRef || avail.contains(normRef) || normRef.contains(avail)
@@ -284,23 +304,50 @@ class EpubParser(private val file: File) : BookParser {
 
     private fun isGenericOrSystemFont(name: String): Boolean {
         val low = name.lowercase().trim()
-        return low in setOf(
-            "serif", "sans-serif", "monospace", "monospaced", "cursive", "fantasy",
-            "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace",
-            "inherit", "initial", "unset", "default", "normal",
-            "-apple-system", "blinkmacsystemfont", "segoe ui",
-            "roboto", "droid sans", "droid serif", "droid sans mono",
-            "noto serif", "noto sans", "noto sans cjk",
-            "sans-serif-condensed", "sans-serif-light", "sans-serif-medium", "sans-serif-thin",
-            "arial", "helvetica", "helvetica neue", "times", "times new roman",
-            "georgia", "palatino", "courier", "courier new", "verdana", "tahoma", "trebuchet ms"
-        )
+        if (low in SYSTEM_AND_FALLBACK_FONTS) return true
+        // Common CJK/Korean/Japanese publisher fallback font families (Android supplies CJK system fallbacks)
+        return low.startsWith("kopub") || low.startsWith("nanum") || low.startsWith("malgun") ||
+            low.startsWith("hiragino") || low.startsWith("yu gothic") || low.startsWith("yu mincho") ||
+            low.startsWith("yugothic") || low.startsWith("yumincho") || low.startsWith("ms gothic") ||
+            low.startsWith("ms mincho") || low.startsWith("msgothic") || low.startsWith("msmincho") ||
+            low.startsWith("noto serif") || low.startsWith("noto sans") || low.startsWith("liberation ") ||
+            low.startsWith("dejavu ") || low.startsWith("source sans")
     }
 
     override fun chapterTitle(index: Int): String {
         if (spine.isEmpty()) return title ?: "Book"
         val safeIdx = index.coerceIn(0, spine.lastIndex)
-        return tocList.firstOrNull { it.chapterIndex == safeIdx }?.title ?: spine[safeIdx].title
+        tocTitleByChapter[safeIdx]?.let { return it }
+        cachedHeadingByChapter[safeIdx]?.let { return it }
+        if (!hasEmbeddedToc) return ""
+        // Binary search for the active TOC section at or before safeIdx so multi-part chapters
+        // (e.g. chapter1_1.xhtml after an illustration insert) keep their real chapter title
+        // instead of falling back to the synthetic chronological spine number ("Chapter 8").
+        val sorted = sortedTocByChapter
+        var lo = 0
+        var hi = sorted.lastIndex
+        var found = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (sorted[mid].chapterIndex <= safeIdx) {
+                found = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return if (found >= 0) sorted[found].title else ""
+    }
+
+    private fun extractChapterHeading(html: String): String? {
+        val m = H1_HEADING_REGEX.find(html) ?: return null
+        val cleaned = HtmlLiteParser.stripToPlainText(m.groupValues[1])
+            .replace(WS_RUN_REGEX, " ")
+            .trim()
+        if (cleaned.isEmpty() || cleaned.length > 120) return null
+        val bookTitle = title?.trim()
+        if (!bookTitle.isNullOrEmpty() && cleaned.equals(bookTitle, ignoreCase = true)) return null
+        return cleaned
     }
 
     override fun estimateProgress(chapterIndex: Int, charOffset: Int, chapterCharLength: Int): Float {
@@ -592,5 +639,26 @@ class EpubParser(private val file: File) : BookParser {
     companion object {
         private val BARE_AMP_REGEX = Regex("&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)")
         private val FONT_NORMALIZE_REGEX = Regex("[^\\p{L}\\p{N}]")
+        private val H1_HEADING_REGEX = Regex("<h1\\b[^>]*>([\\s\\S]*?)</h1>", RegexOption.IGNORE_CASE)
+        private val WS_RUN_REGEX = Regex("\\s+")
+        private val SYSTEM_AND_FALLBACK_FONTS = setOf(
+            "serif", "sans-serif", "sansserif", "monospace", "monospaced", "cursive", "fantasy",
+            "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace",
+            "inherit", "initial", "unset", "default", "normal",
+            "-apple-system", "blinkmacsystemfont", "segoe ui",
+            "roboto", "droid sans", "droid serif", "droid sans mono",
+            "noto serif", "noto sans", "noto sans cjk", "noto serif cjk",
+            "sans-serif-condensed", "sans-serif-light", "sans-serif-medium", "sans-serif-thin",
+            "arial", "arial unicode ms", "helvetica", "helvetica neue",
+            "times", "times new roman", "timesnewroman", "timesnewromanps",
+            "georgia", "palatino", "palatino linotype", "book antiqua",
+            "verdana", "tahoma", "trebuchet ms", "calibri", "cambria", "candara", "corbel", "constantia",
+            "lucida sans", "lucida sans unicode", "lucida grande", "lucida console",
+            "courier", "courier new", "couriernew", "courier prime",
+            "consolas", "monaco", "menlo", "ubuntu mono", "inconsolata", "source code pro", "jetbrains mono",
+            "ubuntu", "amazon ember", "open sans", "inter", "lato", "tinos", "arimo", "cousine",
+            "ng", "meiryo", "batang", "dotum", "gulim", "gungsuh", "simsun", "simhei", "microsoft yahei",
+            "pingfang sc", "pingfang tc", "apple sd gothic neo"
+        )
     }
 }

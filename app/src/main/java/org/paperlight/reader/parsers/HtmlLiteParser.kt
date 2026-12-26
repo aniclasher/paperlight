@@ -45,7 +45,8 @@ object HtmlLiteParser {
         val lowRam: Boolean,
         val resourceLoader: ((String) -> ByteArray?)? = null,
         val imageKeyResolver: ((String) -> String)? = null,
-        val maxImageHeightPx: Int = 0
+        val maxImageHeightPx: Int = 0,
+        val lineSpacingMult: Float = 1f
     )
 
     private class SpanMark(val tag: String, val start: Int)
@@ -68,8 +69,16 @@ object HtmlLiteParser {
         var seenFirstPara = false
         var inTableCell = false
         var cellIndexInRow = 0
+        var lastParaWasBlank = false
+        var emittedBlankSpacerSinceContent = false
         val highlightColor = Color.argb(72, Color.red(opts.accentColor), Color.green(opts.accentColor), Color.blue(opts.accentColor))
         val effectiveMaxImgH = if (opts.maxImageHeightPx > 0) opts.maxImageHeightPx else (opts.maxImageWidthPx * 1.45f).toInt().coerceAtLeast(360)
+        // Compensate ParagraphGapSpan when native StaticLayout lineSpacingMult scales it
+        val effectiveGapPx = if (opts.paragraphSpacingPx > 0 && opts.lineSpacingMult > 0.5f) {
+            ((opts.paragraphSpacingPx / opts.lineSpacingMult) + 0.5f).toInt().coerceAtLeast(1)
+        } else {
+            opts.paragraphSpacingPx
+        }
 
         fun ensureBlockBreak(addExtraParaGap: Boolean = true) {
             if (ssb.isEmpty()) {
@@ -77,19 +86,36 @@ object HtmlLiteParser {
                 lastWasSpace = true
                 return
             }
-            if (ssb[ssb.length - 1] != '\n') {
+            val len = ssb.length
+            // Avoid stacking extra blank lines / gaps when already at a paragraph gap (e.g. <br/><br/></p>)
+            if (len >= 2 && ssb[len - 1] == '\n' && ssb[len - 2] == '\n') {
+                lastWasNewline = true
+                lastWasSpace = true
+                return
+            }
+            if (ssb[len - 1] != '\n') {
                 ssb.append('\n')
             }
-            if (addExtraParaGap && opts.paragraphSpacingPx > 0) {
+            if (addExtraParaGap && effectiveGapPx > 0) {
                 val gapStart = ssb.length
                 ssb.append('\n')
                 ssb.setSpan(
-                    ParagraphGapSpan(opts.paragraphSpacingPx),
+                    ParagraphGapSpan(effectiveGapPx),
                     gapStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
             }
             lastWasNewline = true
             lastWasSpace = true
+        }
+
+        fun isBlankRange(start: Int, end: Int): Boolean {
+            for (idx in start until end) {
+                val c = ssb[idx]
+                if (c != ' ' && c != '\n' && c != '\t' && c != '\r' && c != '\u00A0') {
+                    return false
+                }
+            }
+            return true
         }
 
         fun appendText(startIdx: Int, endIdx: Int) {
@@ -372,19 +398,32 @@ object HtmlLiteParser {
                         "p" -> {
                             val len = end - start
                             if (!inTableCell) {
-                                if (!seenFirstPara && len > 80 && ssb[start].isLetter()) {
-                                    ssb.setSpan(RelativeSizeSpan(1.42f), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                                    ssb.setSpan(StyleSpan(Typeface.BOLD), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                                    ssb.setSpan(ForegroundColorSpan(opts.accentColor), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                                    seenFirstPara = true
-                                } else if (opts.firstLineIndentPx > 0 && len > 16) {
-                                    ssb.setSpan(
-                                        LeadingMarginSpan.Standard(opts.firstLineIndentPx, 0),
-                                        start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                                    )
-                                    if (len > 40) seenFirstPara = true
+                                if (isBlankRange(start, end)) {
+                                    // Collapse single spacer <p>&#160;</p> between paragraphs (many webnovels emit
+                                    // one after every paragraph). Keep at most one compact blank line for true scene breaks.
+                                    ssb.delete(start, end)
+                                    if (lastParaWasBlank && !emittedBlankSpacerSinceContent && ssb.isNotEmpty()) {
+                                        ensureBlockBreak(addExtraParaGap = true)
+                                        emittedBlankSpacerSinceContent = true
+                                    }
+                                    lastParaWasBlank = true
+                                } else {
+                                    lastParaWasBlank = false
+                                    emittedBlankSpacerSinceContent = false
+                                    if (!seenFirstPara && len > 80 && ssb[start].isLetter()) {
+                                        ssb.setSpan(RelativeSizeSpan(1.42f), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                        ssb.setSpan(StyleSpan(Typeface.BOLD), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                        ssb.setSpan(ForegroundColorSpan(opts.accentColor), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                        seenFirstPara = true
+                                    } else if (opts.firstLineIndentPx > 0 && len > 16) {
+                                        ssb.setSpan(
+                                            LeadingMarginSpan.Standard(opts.firstLineIndentPx, 0),
+                                            start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                                        )
+                                        if (len > 40) seenFirstPara = true
+                                    }
+                                    ensureBlockBreak(addExtraParaGap = true)
                                 }
-                                ensureBlockBreak(addExtraParaGap = true)
                             }
                         }
                         "div", "section", "article", "figure", "li" -> {
@@ -570,7 +609,7 @@ object HtmlLiteParser {
         return sb.toString()
     }
 
-    private class ParagraphGapSpan(private val gapPx: Int) : ReplacementSpan() {
+    class ParagraphGapSpan(private val gapPx: Int) : ReplacementSpan() {
         override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
             if (fm != null) {
                 fm.ascent = 0
