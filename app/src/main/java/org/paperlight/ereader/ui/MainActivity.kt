@@ -76,6 +76,8 @@ class MainActivity : Activity() {
     private var pendingFolderTargetLibId: Long? = null
     private var pendingFolderCreateNew = false
     private var pendingImportFilter: ImportFilter = ImportFilter()
+    private val metadataRepairAttempted = HashSet<Long>()
+    private val repairRefreshRunnable = Runnable { if (!isFinishing && !isDestroyed) refreshCurrentTab() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1249,8 +1251,82 @@ class MainActivity : Activity() {
                     }
                 }
             }
+        } else if (book.format == BookFormat.EPUB &&
+            (book.coverPath.isNullOrEmpty() || book.chapterCount <= 1) &&
+            metadataRepairAttempted.add(book.id)
+        ) {
+            // Auto-heal EPUB rows whose initial import failed on an older version
+            scheduleEpubMetadataRepair(book)
         }
         return iv
+    }
+
+    private fun scheduleEpubMetadataRepair(book: Book) {
+        app.ioExecutor.execute {
+            try {
+                var tempFile: File? = null
+                val p = if (org.paperlight.ereader.data.BookSource.isContentUri(book.filePath)) {
+                    val pfd = org.paperlight.ereader.data.BookSource.openDirectPfdOrNull(this, book.filePath)
+                    if (pfd != null) {
+                        val ep = org.paperlight.ereader.parsers.EpubParser(pfd)
+                        try {
+                            ep.open()
+                            ep
+                        } catch (_: Throwable) {
+                            runCatching { ep.close() }
+                            runCatching { pfd.close() }
+                            val f = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, book.filePath, book.format) ?: return@execute
+                            tempFile = f
+                            org.paperlight.ereader.parsers.EpubParser(f).also { it.open() }
+                        }
+                    } else {
+                        val f = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, book.filePath, book.format) ?: return@execute
+                        tempFile = f
+                        org.paperlight.ereader.parsers.EpubParser(f).also { it.open() }
+                    }
+                } else {
+                    val f = File(book.filePath)
+                    if (!f.exists()) return@execute
+                    org.paperlight.ereader.parsers.EpubParser(f).also { it.open() }
+                }
+                try {
+                    var newCover = book.coverPath
+                    if (newCover.isNullOrBlank() || !File(newCover).exists()) {
+                        p.readCoverBytes()?.let { bytes ->
+                            if (bytes.isNotEmpty()) {
+                                val key = "repaired_${book.id}_${book.fileSizeBytes}"
+                                newCover = app.coverCache.saveCoverBytes(key, bytes) ?: newCover
+                            }
+                        }
+                    }
+                    val parsedTitle = p.title?.trim()
+                    val parsedAuthor = p.author?.trim()
+                    val srcStem = book.sourceKey?.substringBeforeLast('.')
+                    val newTitle = if (!parsedTitle.isNullOrEmpty() && (book.title.isBlank() || book.title == "Untitled" || book.title == srcStem)) {
+                        parsedTitle
+                    } else book.title
+                    val newAuthor = if (!parsedAuthor.isNullOrEmpty() && (book.author.isBlank() || book.author == "Unknown Author")) {
+                        parsedAuthor
+                    } else book.author
+                    val newChapters = p.chapterCount.coerceAtLeast(book.chapterCount)
+                    if (newCover != book.coverPath || newTitle != book.title ||
+                        newAuthor != book.author || newChapters != book.chapterCount
+                    ) {
+                        app.db.updateRepairedMetadata(book.id, newTitle, newAuthor, newCover, newChapters)
+                        mainHandler.removeCallbacks(repairRefreshRunnable)
+                        mainHandler.postDelayed(repairRefreshRunnable, 150L)
+                    }
+                } finally {
+                    p.close()
+                    tempFile?.let { f ->
+                        if (f.absolutePath.startsWith(File(cacheDir, "active_book").absolutePath)) {
+                            runCatching { f.delete() }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun toggleSearchBar() {
@@ -2174,10 +2250,32 @@ class MainActivity : Activity() {
         if (book.format == BookFormat.EPUB) {
             app.ioExecutor.execute {
                 try {
-                    val f = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, book.filePath, book.format) ?: return@execute
-                    val p = org.paperlight.ereader.parsers.ParserFactory.create(book.format, f)
+                    var tempFile: File? = null
+                    val p = if (org.paperlight.ereader.data.BookSource.isContentUri(book.filePath)) {
+                        val pfd = org.paperlight.ereader.data.BookSource.openDirectPfdOrNull(this, book.filePath)
+                        if (pfd != null) {
+                            val ep = org.paperlight.ereader.parsers.EpubParser(pfd)
+                            try {
+                                ep.open()
+                                ep
+                            } catch (_: Throwable) {
+                                runCatching { ep.close() }
+                                runCatching { pfd.close() }
+                                val f = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, book.filePath, book.format) ?: return@execute
+                                tempFile = f
+                                org.paperlight.ereader.parsers.EpubParser(f).also { it.open() }
+                            }
+                        } else {
+                            val f = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, book.filePath, book.format) ?: return@execute
+                            tempFile = f
+                            org.paperlight.ereader.parsers.EpubParser(f).also { it.open() }
+                        }
+                    } else {
+                        val f = File(book.filePath)
+                        if (!f.exists()) return@execute
+                        org.paperlight.ereader.parsers.EpubParser(f).also { it.open() }
+                    }
                     try {
-                        p.open()
                         val meta = p.readMetadata()
                         val fonts = p.inspectFonts()
                         mainHandler.post {
@@ -2203,8 +2301,10 @@ class MainActivity : Activity() {
                         }
                     } finally {
                         p.close()
-                        if (f.absolutePath.startsWith(File(cacheDir, "active_book").absolutePath)) {
-                            runCatching { f.delete() }
+                        tempFile?.let { f ->
+                            if (f.absolutePath.startsWith(File(cacheDir, "active_book").absolutePath)) {
+                                runCatching { f.delete() }
+                            }
                         }
                     }
                 } catch (_: Throwable) {

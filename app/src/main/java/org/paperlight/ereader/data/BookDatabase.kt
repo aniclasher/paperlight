@@ -373,6 +373,23 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
     }
 
     @Synchronized
+    fun updateRepairedMetadata(
+        bookId: Long,
+        title: String,
+        author: String,
+        coverPath: String?,
+        chapterCount: Int
+    ) {
+        val cv = ContentValues().apply {
+            put("title", title.trim().ifEmpty { "Untitled" })
+            put("author", author.trim().ifEmpty { "Unknown Author" })
+            if (!coverPath.isNullOrBlank()) put("cover_path", coverPath)
+            put("chapter_count", chapterCount.coerceAtLeast(1))
+        }
+        writableDatabase.update("books", cv, "id=?", arrayOf(bookId.toString()))
+    }
+
+    @Synchronized
     fun moveBookToLibrary(bookId: Long, targetLibraryId: Long) {
         val cv = ContentValues().apply { put("library_id", targetLibraryId) }
         writableDatabase.update("books", cv, "id=?", arrayOf(bookId.toString()))

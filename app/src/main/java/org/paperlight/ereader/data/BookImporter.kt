@@ -8,7 +8,9 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import org.paperlight.ereader.parsers.EpubParser
 import org.paperlight.ereader.parsers.ParserFactory
+import org.paperlight.ereader.parsers.ZipArchive
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -16,7 +18,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.zip.ZipFile
 
 object BookImporter {
 
@@ -158,7 +159,7 @@ object BookImporter {
         val tempForMeta: File?
         val isTempFile: Boolean
         val finalSize: Long
-        var pdfDirectPfd: ParcelFileDescriptor? = null
+        var directPfd: ParcelFileDescriptor? = null
 
         if (directFile != null) {
             storedRef = directFile.absolutePath
@@ -173,15 +174,15 @@ object BookImporter {
             } catch (_: Throwable) {}
             storedRef = uri.toString()
 
-            if (format == BookFormat.PDF) {
-                // ZERO-COPY PDF import: open ParcelFileDescriptor directly instead of copying to cache!
+            if (format == BookFormat.PDF || format == BookFormat.EPUB || format == BookFormat.CBZ) {
+                // ZERO-COPY import: open ParcelFileDescriptor directly instead of copying huge files to cache!
                 val pfd = try {
                     context.contentResolver.openFileDescriptor(uri, "r")
                 } catch (_: Throwable) {
                     null
                 }
                 if (pfd != null) {
-                    pdfDirectPfd = pfd
+                    directPfd = pfd
                     tempForMeta = null
                     isTempFile = false
                     finalSize = if (queriedSize >= 0L) queriedSize else pfd.statSize.coerceAtLeast(0L)
@@ -201,7 +202,7 @@ object BookImporter {
 
         val effectiveKey = "$displayName|$finalSize"
         if (skipDuplicates && existingKeys?.contains(effectiveKey) == true) {
-            runCatching { pdfDirectPfd?.close() }
+            runCatching { directPfd?.close() }
             if (isTempFile) runCatching { tempForMeta?.delete() }
             return null
         }
@@ -214,8 +215,13 @@ object BookImporter {
         var chapterCount = 1
 
         try {
-            val meta = if (pdfDirectPfd != null) {
-                extractPdfMetadataFromPfd(pdfDirectPfd, safeBase, coverCache, lowRam)
+            val meta = if (directPfd != null) {
+                when (format) {
+                    BookFormat.PDF -> extractPdfMetadataFromPfd(directPfd, safeBase, coverCache, lowRam)
+                    BookFormat.EPUB -> extractEpubMetadataFromPfd(directPfd, safeBase, coverCache)
+                    BookFormat.CBZ -> extractCbzMetadataFromPfd(directPfd, safeBase, coverCache)
+                    else -> null
+                }
             } else if (tempForMeta != null) {
                 extractMetadata(tempForMeta, format, safeBase, coverCache, lowRam)
             } else null
@@ -225,8 +231,26 @@ object BookImporter {
                 coverPath = it.coverPath
                 chapterCount = it.chapterCount
             }
+            // If direct FD was non-seekable (e.g. cloud pipe) for EPUB/CBZ, fall back cleanly to probe copy
+            if (meta == null && directPfd != null && (format == BookFormat.EPUB || format == BookFormat.CBZ)) {
+                runCatching { directPfd?.close() }
+                directPfd = null
+                val probe = copyUriToProbeFile(context, uri, format)
+                if (probe != null) {
+                    try {
+                        val fbMeta = extractMetadata(probe, format, safeBase, coverCache, lowRam)
+                        fbMeta.title?.let { t -> title = t }
+                        fbMeta.author?.let { a -> author = a }
+                        coverPath = fbMeta.coverPath
+                        chapterCount = fbMeta.chapterCount
+                    } finally {
+                        if (preserveForOpen) moveProbeToActiveBook(context, probe, format, storedRef)
+                        else runCatching { probe.delete() }
+                    }
+                }
+            }
         } finally {
-            runCatching { pdfDirectPfd?.close() }
+            runCatching { directPfd?.close() }
             if (isTempFile && tempForMeta != null) {
                 if (preserveForOpen) {
                     // Reuse the already-copied probe file as active_book so opening skips a 2nd copy!
@@ -335,6 +359,68 @@ object BookImporter {
         return ExtractedMeta(null, null, coverPath, chapterCount)
     }
 
+    private fun extractEpubMetadataFromPfd(
+        pfd: ParcelFileDescriptor,
+        safeBase: String,
+        coverCache: CoverCache
+    ): ExtractedMeta? {
+        return try {
+            EpubParser(pfd).use { parser ->
+                parser.open()
+                val coverPath = parser.readCoverBytes()?.let { bytes ->
+                    coverCache.saveCoverBytes(safeBase, bytes)
+                }
+                ExtractedMeta(
+                    title = parser.title?.takeIf { it.isNotBlank() },
+                    author = parser.author?.takeIf { it.isNotBlank() },
+                    coverPath = coverPath,
+                    chapterCount = parser.chapterCount.coerceAtLeast(1)
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun extractCbzMetadataFromPfd(
+        pfd: ParcelFileDescriptor,
+        safeBase: String,
+        coverCache: CoverCache
+    ): ExtractedMeta? {
+        return try {
+            ZipArchive.open(pfd).use { archive ->
+                extractCbzMetadataFromArchive(archive, safeBase, coverCache)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun extractCbzMetadataFromArchive(
+        archive: ZipArchive,
+        safeBase: String,
+        coverCache: CoverCache
+    ): ExtractedMeta {
+        var count = 0
+        var firstEntry: ZipArchive.ArchiveEntry? = null
+        var firstNameLower: String? = null
+        for (e in archive.listEntries()) {
+            if (e.isDirectory || !isImageName(e.name)) continue
+            count++
+            val lower = e.name.lowercase()
+            if (firstNameLower == null || lower < firstNameLower) {
+                firstNameLower = lower
+                firstEntry = e
+            }
+        }
+        val coverPath = if (firstEntry != null) {
+            archive.readEntryBytes(firstEntry, 16L * 1024L * 1024L)?.let { bytes ->
+                coverCache.saveCoverBytes(safeBase, bytes)
+            }
+        } else null
+        return ExtractedMeta(null, null, coverPath, count.coerceAtLeast(1))
+    }
+
     private fun extractMetadata(
         file: File,
         format: BookFormat,
@@ -358,27 +444,10 @@ object BookImporter {
             }
             BookFormat.CBZ -> {
                 try {
-                    ZipFile(file).use { zf ->
-                        // Single-pass count + first image lookup (zero sorting, zero list allocation)
-                        var count = 0
-                        var firstEntry: java.util.zip.ZipEntry? = null
-                        var firstNameLower: String? = null
-                        val entries = zf.entries()
-                        while (entries.hasMoreElements()) {
-                            val e = entries.nextElement()
-                            if (e.isDirectory || !isImageName(e.name)) continue
-                            count++
-                            val lower = e.name.lowercase()
-                            if (firstNameLower == null || lower < firstNameLower) {
-                                firstNameLower = lower
-                                firstEntry = e
-                            }
-                        }
-                        chapterCount = count.coerceAtLeast(1)
-                        if (firstEntry != null) {
-                            val bytes = zf.getInputStream(firstEntry).use { it.readBytes() }
-                            coverPath = coverCache.saveCoverBytes(safeBase, bytes)
-                        }
+                    ZipArchive.open(file).use { archive ->
+                        val meta = extractCbzMetadataFromArchive(archive, safeBase, coverCache)
+                        coverPath = meta.coverPath
+                        chapterCount = meta.chapterCount
                     }
                 } catch (_: Throwable) {}
             }

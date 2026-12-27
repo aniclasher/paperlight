@@ -44,6 +44,7 @@ import org.paperlight.ereader.data.FontFamilyOption
 import org.paperlight.ereader.data.ReadingTheme
 import org.paperlight.ereader.parsers.BookParser
 import org.paperlight.ereader.parsers.ChapterData
+import org.paperlight.ereader.parsers.EpubParser
 import org.paperlight.ereader.parsers.HtmlLiteParser
 import org.paperlight.ereader.parsers.ParserFactory
 import org.paperlight.ereader.reader.CbzReaderView
@@ -66,6 +67,7 @@ class ReaderActivity : Activity() {
     private var book: Book? = null
     private var resolvedBookFile: File? = null
     private var resolvedPdfPfd: ParcelFileDescriptor? = null
+    @Volatile
     private var parser: BookParser? = null
     private var currentChapterIdx = 0
     private var currentChapterData: ChapterData? = null
@@ -177,6 +179,33 @@ class ReaderActivity : Activity() {
                     }
                     resolvedPdfPfd = pfd
                     openBookContent()
+                }
+            } else if ((loaded.format == BookFormat.EPUB || loaded.format == BookFormat.CBZ) &&
+                BookSource.isContentUri(loaded.filePath)
+            ) {
+                // Zero-copy direct ParcelFileDescriptor for 600 MB+ content:// EPUB/CBZ!
+                val directPfd = BookSource.openDirectPfdOrNull(this, loaded.filePath)
+                if (directPfd != null) {
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) {
+                            try { directPfd.close() } catch (_: Throwable) {}
+                            return@post
+                        }
+                        resolvedPdfPfd = directPfd
+                        openBookContent()
+                    }
+                } else {
+                    val readable = BookSource.openAsReadableFile(this, loaded.filePath, loaded.format)
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        if (readable == null || !readable.exists()) {
+                            Toast.makeText(this, "Original file missing or permission revoked. Re-import to relink.", Toast.LENGTH_LONG).show()
+                            finish()
+                            return@post
+                        }
+                        resolvedBookFile = readable
+                        openBookContent()
+                    }
                 }
             } else {
                 val readable = BookSource.openAsReadableFile(this, loaded.filePath, loaded.format)
@@ -616,7 +645,10 @@ class ReaderActivity : Activity() {
                 pv.openDescriptor(pfd, b.currentChapter)
             }
             BookFormat.CBZ -> {
-                val file = resolvedBookFile ?: return
+                val pfd = resolvedPdfPfd
+                val file = resolvedBookFile
+                if (pfd == null && file == null) return
+                resolvedPdfPfd = null
                 val cv = CbzReaderView(this, app.prefs, file).apply {
                     onCenterTap = { toggleHud() }
                     onBrightnessDrag = { handleBrightnessDrag(it) }
@@ -631,19 +663,64 @@ class ReaderActivity : Activity() {
                 cbzView = cv
                 contentHost.removeAllViews()
                 contentHost.addView(cv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                cv.open(b.currentChapter)
+                if (pfd != null) {
+                    cv.openDescriptor(pfd, b.currentChapter)
+                } else {
+                    cv.open(b.currentChapter)
+                }
             }
             else -> {
-                val file = resolvedBookFile ?: return
+                val pfd = resolvedPdfPfd
+                val file = resolvedBookFile
+                if (pfd == null && file == null) return
+                resolvedPdfPfd = null
                 attachTextEngineView(stripPad)
                 app.ioExecutor.execute {
+                    var pendingPfd = pfd
                     try {
-                        val p = ParserFactory.create(b.format, file)
-                        p.open()
+                        val p = if (pendingPfd != null && b.format == BookFormat.EPUB) {
+                            val ep = EpubParser(pendingPfd)
+                            try {
+                                ep.open()
+                                pendingPfd = null // Ownership transferred to EpubParser archive
+                                ep
+                            } catch (t: Throwable) {
+                                runCatching { ep.close() }
+                                // Fall back to cached copy if provider FD wasn't seekable
+                                runCatching { pendingPfd?.close() }
+                                pendingPfd = null
+                                val fallback = BookSource.openAsReadableFile(this, b.filePath, b.format)
+                                    ?: throw t
+                                resolvedBookFile = fallback
+                                ParserFactory.create(b.format, fallback).also { it.open() }
+                            }
+                        } else {
+                            val targetFile = file ?: BookSource.openAsReadableFile(this, b.filePath, b.format)
+                                ?: throw IllegalStateException("File unavailable")
+                            ParserFactory.create(b.format, targetFile).also { it.open() }
+                        }
+                        if (isFinishing || isDestroyed) {
+                            p.close()
+                            return@execute
+                        }
                         parser = p
-                        loadEmbeddedBookFonts(p)
                         loadChapterAsync(currentChapterIdx.coerceIn(0, p.chapterCount - 1), currentCharOffset, false)
+                        if (b.format == BookFormat.EPUB) {
+                            val needsRepair = b.coverPath.isNullOrBlank() || !File(b.coverPath).exists() ||
+                                b.chapterCount <= 1 || b.author == "Unknown Author"
+                            if (needsRepair) {
+                                app.ioExecutor.execute {
+                                    if (!isFinishing && !isDestroyed) repairBookMetadataIfMissing(b, p)
+                                }
+                            }
+                            if (app.prefs.useBookEmbeddedFonts || app.prefs.fontFamily == FontFamilyOption.BOOK || app.prefs.notifyMissingFonts) {
+                                app.ioExecutor.execute {
+                                    if (!isFinishing && !isDestroyed) loadEmbeddedBookFonts(p)
+                                }
+                            }
+                        }
                     } catch (e: Throwable) {
+                        runCatching { pendingPfd?.close() }
                         mainHandler.post {
                             showLoading(false)
                             Toast.makeText(this, "Failed to open book: ${e.message}", Toast.LENGTH_LONG).show()
@@ -722,6 +799,45 @@ class ReaderActivity : Activity() {
             if (startKey != null) putExtra(ImageGalleryActivity.EXTRA_START_KEY, startKey)
             putExtra(ImageGalleryActivity.EXTRA_START_GRID, startGrid)
         })
+    }
+
+    private fun repairBookMetadataIfMissing(current: Book, p: BookParser) {
+        try {
+            var newCover = current.coverPath
+            if (newCover.isNullOrBlank() || !File(newCover).exists()) {
+                val bytes = p.readCoverBytes()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val key = "repaired_${current.id}_${current.fileSizeBytes}"
+                    newCover = app.coverCache.saveCoverBytes(key, bytes) ?: newCover
+                }
+            }
+            val parsedTitle = p.title?.trim()
+            val parsedAuthor = p.author?.trim()
+            val newTitle = if (!parsedTitle.isNullOrEmpty() && (current.title.isBlank() || current.title == "Untitled" || current.title == current.sourceKey?.substringBeforeLast('.'))) {
+                parsedTitle
+            } else current.title
+            val newAuthor = if (!parsedAuthor.isNullOrEmpty() && (current.author.isBlank() || current.author == "Unknown Author")) {
+                parsedAuthor
+            } else current.author
+            val newChapters = p.chapterCount.coerceAtLeast(current.chapterCount)
+
+            val changed = newCover != current.coverPath || newTitle != current.title ||
+                newAuthor != current.author || newChapters != current.chapterCount
+            if (changed) {
+                app.db.updateRepairedMetadata(current.id, newTitle, newAuthor, newCover, newChapters)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    book = current.copy(
+                        title = newTitle,
+                        author = newAuthor,
+                        coverPath = newCover,
+                        chapterCount = newChapters
+                    )
+                    topTitle.text = newTitle
+                }
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun loadEmbeddedBookFonts(p: BookParser) {

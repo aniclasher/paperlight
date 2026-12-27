@@ -22,10 +22,10 @@ object BookSource {
     fun isContentUri(path: String): Boolean = path.startsWith("content://")
 
     /**
-     * Opens a zero-copy ParcelFileDescriptor directly for PdfRenderer (works for both local paths
-     * and SAF content:// URIs without copying multi-megabyte PDFs to cache!).
+     * Opens a zero-copy ParcelFileDescriptor directly without ever copying the file to cache.
+     * Returns null if the URI is not backed by a readable file descriptor.
      */
-    fun openParcelFileDescriptor(context: Context, storedPath: String): ParcelFileDescriptor? {
+    fun openDirectPfdOrNull(context: Context, storedPath: String): ParcelFileDescriptor? {
         if (!isContentUri(storedPath)) {
             val direct = File(storedPath)
             return if (direct.exists() && direct.canRead()) {
@@ -37,19 +37,25 @@ object BookSource {
             } else null
         }
         val uri = Uri.parse(storedPath)
-        // Try direct file first if resolvable
         tryResolveDirectFile(uri)?.let { f ->
             try {
                 return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
             } catch (_: Throwable) {
             }
         }
-        // Direct SAF ParcelFileDescriptor: ZERO bytes copied!
-        try {
-            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
-            if (pfd != null) return pfd
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")
         } catch (_: Throwable) {
+            null
         }
+    }
+
+    /**
+     * Opens a zero-copy ParcelFileDescriptor directly for PdfRenderer (works for both local paths
+     * and SAF content:// URIs without copying multi-megabyte PDFs to cache!).
+     */
+    fun openParcelFileDescriptor(context: Context, storedPath: String): ParcelFileDescriptor? {
+        openDirectPfdOrNull(context, storedPath)?.let { return it }
         // Fallback only for exotic providers that don't support seekable FDs
         val fallback = openAsReadableFile(context, storedPath, BookFormat.PDF) ?: return null
         return try {

@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.ParcelFileDescriptor
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -15,12 +16,11 @@ import android.view.animation.DecelerateInterpolator
 import org.paperlight.ereader.data.CoverCache
 import org.paperlight.ereader.data.PageTurnMode
 import org.paperlight.ereader.data.PrefsManager
+import org.paperlight.ereader.parsers.ZipArchive
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import kotlin.math.abs
 
 /**
@@ -35,7 +35,7 @@ import kotlin.math.abs
 class CbzReaderView(
     context: Context,
     private val prefs: PrefsManager,
-    private val file: File
+    private val file: File?
 ) : View(context) {
 
     var onCenterTap: (() -> Unit)? = null
@@ -47,8 +47,8 @@ class CbzReaderView(
     private val loadGen = AtomicInteger(0)
     private val drawLock = Any()
 
-    private var zip: ZipFile? = null
-    @Volatile private var entries: List<ZipEntry> = emptyList()
+    private var archive: ZipArchive? = null
+    @Volatile private var entries: List<ZipArchive.ArchiveEntry> = emptyList()
     private val pageCache = LinkedHashMap<Int, Bitmap>(4, 0.75f, true)
 
     @Volatile private var currentBitmap: Bitmap? = null
@@ -167,25 +167,43 @@ class CbzReaderView(
     }
 
     fun open(initialPage: Int) {
+        val target = file ?: return
         applyThemeBackground()
         decodeExecutor.execute {
             if (released.get()) return@execute
             try {
-                val zf = ZipFile(file)
-                zip = zf
-                val sorted = zf.entries().asSequence()
-                    .filter { !it.isDirectory && it.name.substringAfterLast('.', "").lowercase() in IMAGE_EXTS }
-                    .sortedWith(NATURAL_ENTRY_COMPARATOR)
-                    .toList()
-                entries = sorted
-                val safeInit = initialPage.coerceIn(0, (sorted.size - 1).coerceAtLeast(0))
-                post {
-                    if (released.get()) return@post
-                    currentPage = safeInit
-                    requestPageLoad(safeInit, direction = 0)
-                }
+                openArchiveAndShow(ZipArchive.open(target), initialPage)
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    fun openDescriptor(pfd: ParcelFileDescriptor, initialPage: Int) {
+        applyThemeBackground()
+        decodeExecutor.execute {
+            if (released.get()) {
+                runCatching { pfd.close() }
+                return@execute
+            }
+            try {
+                openArchiveAndShow(ZipArchive.open(pfd), initialPage)
+            } catch (_: Throwable) {
+                runCatching { pfd.close() }
+            }
+        }
+    }
+
+    private fun openArchiveAndShow(zf: ZipArchive, initialPage: Int) {
+        archive = zf
+        val sorted = zf.listEntries()
+            .filter { !it.isDirectory && it.name.substringAfterLast('.', "").lowercase() in IMAGE_EXTS }
+            .sortedWith(NATURAL_ENTRY_COMPARATOR)
+        entries = sorted
+        val safeInit = initialPage.coerceIn(0, (sorted.size - 1).coerceAtLeast(0))
+        post {
+            if (released.get()) return@post
+            currentPage = safeInit
+            requestPageLoad(safeInit, direction = 0)
         }
     }
 
@@ -257,10 +275,10 @@ class CbzReaderView(
     private fun decodeOrGetCached(pageIdx: Int, vw: Int, vh: Int, lowRam: Boolean): Bitmap? {
         val cached = synchronized(drawLock) { pageCache[pageIdx] }
         if (cached != null && !cached.isRecycled) return cached
-        val zf = zip ?: return null
+        val zf = archive ?: return null
         val entry = entries.getOrNull(pageIdx) ?: return null
         return try {
-            val bytes = zf.getInputStream(entry).use { it.readBytes() }
+            val bytes = zf.readEntryBytes(entry, 24L * 1024L * 1024L) ?: return null
             val reqW = if (lowRam) vw else (vw * 1.35f).toInt().coerceAtMost(2048)
             val reqH = if (lowRam) vh else (vh * 1.35f).toInt().coerceAtMost(2800)
             val bmp = CoverCache.decodeDownsampledBytes(bytes, reqW, reqH, lowRam) ?: return null
@@ -385,8 +403,8 @@ class CbzReaderView(
                 pageCache.values.forEach { if (!it.isRecycled) it.recycle() }
                 pageCache.clear()
             }
-            try { zip?.close() } catch (_: Throwable) {}
-            zip = null
+            try { archive?.close() } catch (_: Throwable) {}
+            archive = null
         }
         decodeExecutor.shutdown()
     }
@@ -395,7 +413,7 @@ class CbzReaderView(
         private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
 
         /** Natural numeric comparator so page2.jpg sorts before page10.jpg. */
-        private val NATURAL_ENTRY_COMPARATOR = Comparator<ZipEntry> { a, b ->
+        private val NATURAL_ENTRY_COMPARATOR = Comparator<ZipArchive.ArchiveEntry> { a, b ->
             compareNatural(a.name.lowercase(), b.name.lowercase())
         }
 

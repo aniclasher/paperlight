@@ -29,8 +29,8 @@ import org.paperlight.ereader.R
 import org.paperlight.ereader.data.BookFormat
 import org.paperlight.ereader.data.BookImageItem
 import org.paperlight.ereader.data.CoverCache
+import org.paperlight.ereader.parsers.ZipArchive
 import java.io.File
-import java.util.zip.ZipFile
 import kotlin.math.abs
 
 /**
@@ -43,7 +43,7 @@ class ImageGalleryActivity : Activity() {
     private val app by lazy { PaperlightApp.instance }
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var zipFile: ZipFile? = null
+    private var archive: ZipArchive? = null
     private var resolvedFile: File? = null
     private val images = ArrayList<BookImageItem>()
     private var currentIndex = 0
@@ -175,26 +175,37 @@ class ImageGalleryActivity : Activity() {
 
     private fun loadImageListAsync(filePath: String, fmt: BookFormat, startKey: String?, startGrid: Boolean) {
         app.ioExecutor.execute {
-            val file = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, filePath, fmt)
-            resolvedFile = file
             val found = ArrayList<BookImageItem>()
-            if (file != null && file.exists() && (fmt == BookFormat.EPUB || fmt == BookFormat.CBZ)) {
-                try {
-                    val zf = ZipFile(file)
+            if (fmt == BookFormat.EPUB || fmt == BookFormat.CBZ) {
+                var opened: ZipArchive? = null
+                val directPfd = org.paperlight.ereader.data.BookSource.openDirectPfdOrNull(this, filePath)
+                if (directPfd != null) {
+                    opened = try {
+                        ZipArchive.open(directPfd)
+                    } catch (_: Throwable) {
+                        runCatching { directPfd.close() }
+                        null
+                    }
+                }
+                if (opened == null) {
+                    val file = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, filePath, fmt)
+                    resolvedFile = file
+                    if (file != null && file.exists()) {
+                        opened = try { ZipArchive.open(file) } catch (_: Throwable) { null }
+                    }
+                }
+                if (opened != null) {
                     if (isFinishing || isDestroyed) {
-                        runCatching { zf.close() }
+                        runCatching { opened.close() }
                         return@execute
                     }
-                    zipFile = zf
-                    val e = zf.entries()
-                    while (e.hasMoreElements()) {
-                        val ze = e.nextElement()
+                    archive = opened
+                    for (ze in opened.listEntries()) {
                         if (!ze.isDirectory && isImageName(ze.name)) {
                             found.add(BookImageItem(ze.name, ze.name.substringAfterLast('/'), ze.size))
                         }
                     }
                     found.sortBy { it.key.lowercase() }
-                } catch (_: Throwable) {
                 }
             }
             mainHandler.post {
@@ -335,19 +346,17 @@ class ImageGalleryActivity : Activity() {
     }
 
     private fun readZipBytes(key: String): ByteArray? {
-        val zf = zipFile ?: return null
+        val zf = archive ?: return null
         return try {
-            val ze = zf.getEntry(key) ?: return null
-            if (ze.size > 14L * 1024L * 1024L) return null
-            zf.getInputStream(ze).use { it.readBytes() }
+            zf.readEntryBytesByName(key, 14L * 1024L * 1024L)
         } catch (_: Throwable) {
             null
         }
     }
 
-    private fun isImageName(name: String): Boolean {
-        val ext = name.substringAfterLast('.', "").lowercase()
-        return ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+    private fun isImageName(name: String): Boolean = when (name.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg", "png", "webp", "gif", "bmp" -> true
+        else -> false
     }
 
     override fun onDestroy() {
@@ -355,8 +364,8 @@ class ImageGalleryActivity : Activity() {
         mainHandler.removeCallbacksAndMessages(null)
         viewer.release()
         synchronized(thumbCache) { thumbCache.evictAll() }
-        try { zipFile?.close() } catch (_: Throwable) {}
-        zipFile = null
+        try { archive?.close() } catch (_: Throwable) {}
+        archive = null
         resolvedFile?.let { f ->
             if (f.absolutePath.startsWith(File(cacheDir, "active_book").absolutePath)) {
                 runCatching { f.delete() }

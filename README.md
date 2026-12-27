@@ -1,15 +1,15 @@
 # Paperlight eReader
 
-> **v2.1.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
+> **v2.2.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
 Paperlight eReader (installed on device as **Paperlight**, package `org.paperlight.ereader`) is an offline-first ebook reader built for **instant loading**, **smooth page turns**, **low memory usage**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
 
-## What's New in v2.1.0
+## What's New in v2.2.0
 
-- **Much faster file & folder imports:** Parallel metadata/cover extraction (up to 4 threads; 2 in Low RAM Mode), single-transaction batch SQLite inserts, and throttled progress updates.
-- **Indexed O(1) duplicate detection:** Added `idx_books_source_key` (DB v3) and single-query `HashSet` dedup during folder and whole-device scans.
-- **Zero-copy PDF `content://` imports & single-copy open:** Reads SAF PDF metadata directly via `ParcelFileDescriptor`, uses `128 KB` stream buffers, skips duplicates before copying, and reuses the imported cache file when opening a book immediately.
-- **Faster CBZ & device scans:** Zero-sort single-pass CBZ cover lookup and extension-first filtering before `length()`/`stat()` calls.
+- **Much faster large-chapter EPUB loading:** Eliminated O(N²) TOC-to-spine matching, replaced XML sanitization regexes with a linear zero-allocation fast path, cached `XmlPullParserFactory`, pre-sized ZIP reads, and unblocked first-chapter rendering from background font inspection.
+- **Fault-tolerant EPUB/CBZ ZIP handling:** Added a pure-NIO `LenientZipArchive` fallback (with ZIP64 support) for duplicate Central Directory entries and automatic detection of nested wrapper folders containing `META-INF/container.xml`.
+- **Zero-copy large `content://` EPUB & CBZ support:** Imports and reads multi-hundred-megabyte EPUB/CBZ files directly from seekable `ParcelFileDescriptor`s with zero bytes copied into cache.
+- **Automatic cover & metadata repair:** Automatically backfills missing covers, titles, authors, and chapter counts for EPUBs imported on earlier versions without losing progress or bookmarks.
 
 See [CHANGELOG.md](CHANGELOG.md) for `v2.0.0+` changes, and [CHANGELOG_v1.md](CHANGELOG_v1.md) for archived `v1.0.0` – `v1.3.5` release notes.
 

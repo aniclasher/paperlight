@@ -6,6 +6,24 @@ For earlier `v1.0.0` – `v1.3.5` builds (under the former `org.paperlight.reade
 
 ---
 
+## [v2.2.0] — 2026-12-27
+
+### Added
+- **Lenient zero-copy ZIP reader (`LenientZipArchive`):** Positional `FileChannel` ZIP parser with ZIP64 support that gracefully handles archives containing duplicate Central Directory entries (falling back automatically when Android's `ZipFile` throws `invalid CEN header (duplicate entry)`).
+- **Zero-copy `content://` EPUB & CBZ import and reading:** Opens seekable SAF/Downloads `ParcelFileDescriptor`s directly for `EPUB` and `CBZ` (matching `PDF`), avoiding full multi-hundred-megabyte cache copies on import and open. Falls back cleanly to a cached probe copy only for non-seekable streams.
+- **Automatic metadata & cover self-healing:** Existing `EPUB` library entries missing their cover thumbnail or chapter count (e.g., imported on an older version before parsing succeeded) are automatically repaired in the background without losing reading progress, bookmarks, or favorites.
+
+### Fixed
+- **Nested wrapper directory EPUBs:** `EpubParser` now locates `META-INF/container.xml` inside nested parent folders (or falls back to the shallowest `.opf` entry) instead of failing with *"No readable chapters found."*
+- **Duplicate-entry EPUBs/CBZs:** Opening, reading, cover extraction, Book Info, and Image Gallery now work seamlessly on archives with duplicate ZIP entry names.
+- **Large covers:** Raised cover image entry read cap from `8 MB` to `16 MB` before downsampling.
+
+### Performance
+- **Faster large-chapter EPUB opening:** Replaced O(N²) TOC-to-spine fallback matching with shared O(1) `SpineLookup` maps, replaced `BARE_AMP_REGEX` XML sanitization with a zero-allocation-when-clean linear scanner, cached `XmlPullParserFactory` via `ThreadLocal`, pre-sized ZIP reads, added fast paths for `resolvePath()` / `urlDecode()` / `findEntry()`, used single-pass OPF attribute parsing and font entry scanning, and precompiled CSS font regexes.
+- **Unblocked initial chapter render:** `ReaderActivity` now loads and renders the active chapter immediately after `parser.open()`, running EPUB font inspection concurrently off the critical path.
+
+---
+
 ## [v2.1.0] — 2026-12-27
 
 ### Performance

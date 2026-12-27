@@ -1,5 +1,6 @@
 package org.paperlight.ereader.parsers
 
+import android.os.ParcelFileDescriptor
 import org.paperlight.ereader.data.BookFontInfo
 import org.paperlight.ereader.data.BookFontReport
 import org.paperlight.ereader.data.BookImageItem
@@ -10,18 +11,31 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.StringReader
-import java.util.zip.ZipFile
 
 /**
  * Clean-room, ultra-fast lazy EPUB 2 & EPUB 3 parser.
- * Only parses container.xml + OPF + NCX/Nav on open(); chapters are streamed from ZipFile on demand.
- * Memory footprint: kilobytes instead of loading the entire book into RAM.
+ * Only parses container.xml + OPF + NCX/Nav on open(); chapters are streamed on demand.
+ * Supports:
+ * - Standard local Files (native ZipFile fast path)
+ * - Duplicate ZIP entries (LenientZipArchive fallback)
+ * - Nested wrapper root directories (e.g. wrapper/META-INF/container.xml)
+ * - Zero-copy seekable ParcelFileDescriptors (600 MB+ content:// EPUBs with 0 bytes copied)
  */
-class EpubParser(private val file: File) : BookParser {
+class EpubParser private constructor(
+    private val file: File?,
+    private val pfd: ParcelFileDescriptor?
+) : BookParser {
 
-    private var zip: ZipFile? = null
+    constructor(file: File) : this(file, null)
+    constructor(pfd: ParcelFileDescriptor) : this(null, pfd)
+
+    @Volatile
+    private var archive: ZipArchive? = null
     private var opfDir: String = ""
     private val manifest = HashMap<String, ManifestItem>()
+    private val cssHrefs = ArrayList<String>()
+    private var navHref: String? = null
+    private var ncxHref: String? = null
     private val spine = ArrayList<SpineEntry>()
     private val tocList = ArrayList<TocItem>()
     private var hasEmbeddedToc = false
@@ -47,36 +61,66 @@ class EpubParser(private val file: File) : BookParser {
     private data class SpineEntry(val href: String, val title: String, val approxBytes: Long, val cumulativeBytes: Long)
 
     override fun open() {
-        val zf = ZipFile(file)
-        zip = zf
+        val zf = when {
+            pfd != null -> ZipArchive.open(pfd)
+            file != null -> ZipArchive.open(file)
+            else -> return
+        }
+        archive = zf
 
-        val containerXml = readZipText(zf, "META-INF/container.xml") ?: return
-        val opfPath = parseContainerOpfPath(sanitizeXml(containerXml, "</container>")) ?: return
-        opfDir = if (opfPath.contains('/')) opfPath.substringBeforeLast('/') + "/" else ""
+        // Locate container.xml at root, or under a nested wrapper folder (common in re-zipped EPUBs)
+        var rootPrefix = ""
+        var containerXml = readZipText(zf, "META-INF/container.xml")
+        var opfPath: String? = null
+        if (containerXml == null) {
+            val entries = zf.listEntries()
+            val nestedContainer = entries
+                .filter { !it.isDirectory && it.name.replace('\\', '/').lowercase().endsWith("meta-inf/container.xml") }
+                .minByOrNull { it.name.length }
+            if (nestedContainer != null) {
+                val normName = nestedContainer.name.replace('\\', '/')
+                val idx = normName.lowercase().lastIndexOf("meta-inf/container.xml")
+                rootPrefix = if (idx > 0) normName.substring(0, idx) else ""
+                containerXml = readEntryText(zf, nestedContainer)
+            } else {
+                // Last-resort fallback: locate the shallowest .opf package anywhere in the archive
+                val fallbackOpf = entries
+                    .filter { !it.isDirectory && it.name.endsWith(".opf", ignoreCase = true) }
+                    .minByOrNull { it.name.length }
+                opfPath = fallbackOpf?.name
+            }
+        }
+        if (containerXml != null) {
+            val rawOpfPath = parseContainerOpfPath(sanitizeXml(containerXml, "</container>")) ?: return
+            opfPath = if (rootPrefix.isNotEmpty()) resolvePath(rootPrefix, rawOpfPath) else rawOpfPath
+        }
+        val finalOpfPath = opfPath ?: return
+        opfDir = if (finalOpfPath.contains('/')) finalOpfPath.substringBeforeLast('/') + "/" else ""
 
-        val opfXml = readZipText(zf, opfPath) ?: return
+        val opfXml = readZipText(zf, finalOpfPath) ?: return
         parseOpf(zf, sanitizeXml(opfXml, "</package>"))
 
         // Build TOC from EPUB 3 nav or EPUB 2 NCX (never let a malformed TOC break metadata/cover/opening)
-        val navItem = manifest.values.firstOrNull { it.properties.contains("nav") }
-        if (navItem != null) {
-            val navPath = resolvePath(opfDir, navItem.href)
+        var spineLookup: SpineLookup? = null
+        val navTarget = navHref
+        if (navTarget != null) {
+            val navPath = resolvePath(opfDir, navTarget)
             readZipText(zf, navPath)?.let { raw ->
                 try {
-                    parseNavToc(sanitizeXml(raw, "</html>"), navPath)
+                    val lookup = spineLookup ?: buildSpineLookup().also { spineLookup = it }
+                    parseNavToc(sanitizeXml(raw, "</html>"), navPath, lookup)
                 } catch (_: Throwable) {
                 }
             }
         }
         if (tocList.isEmpty()) {
-            val ncxItem = manifest.values.firstOrNull {
-                it.mediaType.contains("dtbncx") || it.href.endsWith(".ncx", ignoreCase = true)
-            }
-            if (ncxItem != null) {
-                val ncxPath = resolvePath(opfDir, ncxItem.href)
+            val ncxTarget = ncxHref
+            if (ncxTarget != null) {
+                val ncxPath = resolvePath(opfDir, ncxTarget)
                 readZipText(zf, ncxPath)?.let { raw ->
                     try {
-                        parseNcxToc(sanitizeXml(raw, "</ncx>"), ncxPath)
+                        val lookup = spineLookup ?: buildSpineLookup().also { spineLookup = it }
+                        parseNcxToc(sanitizeXml(raw, "</ncx>"), ncxPath, lookup)
                     } catch (_: Throwable) {
                     }
                 }
@@ -100,17 +144,15 @@ class EpubParser(private val file: File) : BookParser {
     }
 
     override fun readCoverBytes(): ByteArray? {
-        val zf = zip ?: return null
+        val zf = archive ?: return null
         val href = coverHref ?: manifest.values.firstOrNull {
             it.mediaType.startsWith("image/") && it.href.contains("cover", ignoreCase = true)
         }?.href ?: return null
-        val entry = findZipEntry(zf, resolvePath(opfDir, href)) ?: return null
-        if (entry.size > 8L * 1024L * 1024L) return null
-        return zf.getInputStream(entry).use { it.readBytes() }
+        return zf.readEntryBytesByName(resolvePath(opfDir, href), 16L * 1024L * 1024L)
     }
 
     override fun readChapter(index: Int): ChapterData {
-        val zf = zip ?: return ChapterData(0, title ?: "Book", "")
+        val zf = archive ?: return ChapterData(0, title ?: "Book", "")
         if (spine.isEmpty()) return ChapterData(0, title ?: "Book", "<p>No readable chapters found.</p>")
         val safeIdx = index.coerceIn(0, spine.lastIndex)
         val entry = spine[safeIdx]
@@ -128,38 +170,36 @@ class EpubParser(private val file: File) : BookParser {
             resourceLoader = { relSrc ->
                 val clean = relSrc.substringBefore('#').substringBefore('?')
                 val resolved = resolvePath(chapterDir, clean)
-                val ze = findZipEntry(zf, resolved) ?: findZipEntry(zf, clean)
+                val ze = zf.findEntry(resolved) ?: zf.findEntry(clean)
                 if (ze != null && ze.size <= 6L * 1024L * 1024L) {
-                    zf.getInputStream(ze).use { it.readBytes() }
+                    zf.readEntryBytes(ze, 6L * 1024L * 1024L)
                 } else null
             },
             imageKeyResolver = { relSrc ->
                 val clean = relSrc.substringBefore('#').substringBefore('?')
                 val resolved = resolvePath(chapterDir, clean)
-                val ze = findZipEntry(zf, resolved) ?: findZipEntry(zf, clean)
+                val ze = zf.findEntry(resolved) ?: zf.findEntry(clean)
                 ze?.name ?: resolved
             }
         )
     }
 
     override fun listImages(): List<BookImageItem> {
-        val zf = zip ?: return emptyList()
+        val zf = archive ?: return emptyList()
         val seen = LinkedHashSet<String>()
         val items = ArrayList<BookImageItem>()
         // Preserve OPF manifest order first so book images appear in reading order
         for (m in manifest.values) {
             if (m.mediaType.startsWith("image/") || isImagePath(m.href)) {
                 val resolved = resolvePath(opfDir, m.href)
-                val ze = findZipEntry(zf, resolved) ?: continue
+                val ze = zf.findEntry(resolved) ?: continue
                 if (seen.add(ze.name)) {
                     items.add(BookImageItem(ze.name, ze.name.substringAfterLast('/'), ze.size))
                 }
             }
         }
         // Fallback: include any image entries in the ZIP not declared in manifest
-        val e = zf.entries()
-        while (e.hasMoreElements()) {
-            val ze = e.nextElement()
+        for (ze in zf.listEntries()) {
             if (!ze.isDirectory && isImagePath(ze.name) && seen.add(ze.name)) {
                 items.add(BookImageItem(ze.name, ze.name.substringAfterLast('/'), ze.size))
             }
@@ -168,33 +208,29 @@ class EpubParser(private val file: File) : BookParser {
     }
 
     override fun readImage(key: String): ByteArray? {
-        val zf = zip ?: return null
-        val ze = findZipEntry(zf, key) ?: return null
-        if (ze.size > 12L * 1024L * 1024L) return null
-        return zf.getInputStream(ze).use { it.readBytes() }
+        val zf = archive ?: return null
+        return zf.readEntryBytesByName(key, 12L * 1024L * 1024L)
     }
 
-    private fun isImagePath(name: String): Boolean {
-        val ext = name.substringAfterLast('.', "").lowercase()
-        return ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+    private fun isImagePath(name: String): Boolean = when (name.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg", "png", "webp", "gif", "bmp" -> true
+        else -> false
     }
 
-    private fun isFontPath(name: String): Boolean {
-        val ext = name.substringAfterLast('.', "").lowercase()
-        return ext in setOf("ttf", "otf", "woff", "woff2")
+    private fun isFontPath(name: String): Boolean = when (name.substringAfterLast('.', "").lowercase()) {
+        "ttf", "otf", "woff", "woff2" -> true
+        else -> false
     }
 
     override fun readMetadata(): Map<String, String> = LinkedHashMap(metadataMap)
 
     override fun readFontBytes(zipPath: String): ByteArray? {
-        val zf = zip ?: return null
-        val ze = findZipEntry(zf, zipPath) ?: return null
-        if (ze.size > 8L * 1024L * 1024L) return null
-        return zf.getInputStream(ze).use { it.readBytes() }
+        val zf = archive ?: return null
+        return zf.readEntryBytesByName(zipPath, 8L * 1024L * 1024L)
     }
 
     override fun inspectFonts(): BookFontReport {
-        val zf = zip ?: return BookFontReport()
+        val zf = archive ?: return BookFontReport()
         val usableFonts = ArrayList<BookFontInfo>()
         val unsupported = LinkedHashSet<String>()
         val seenPaths = HashSet<String>()
@@ -202,26 +238,22 @@ class EpubParser(private val file: File) : BookParser {
 
         // 1. Scan CSS files for @font-face declarations and font-family references
         val referenced = LinkedHashSet<String>()
-        val fontFaceRegex = Regex("""@font-face\s*\{([^}]*)\}""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        val familyDeclRegex = Regex("""font-family\s*:\s*([^;}{\n]+)""", RegexOption.IGNORE_CASE)
-        val urlRegex = Regex("""url\(\s*['"]?([^)'"\s]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
 
         var totalCssRead = 0
-        for (m in manifest.values) {
+        for (href in cssHrefs) {
             if (totalCssRead >= 256 * 1024) break
-            val isCss = m.mediaType.contains("css", ignoreCase = true) || m.href.endsWith(".css", ignoreCase = true)
-            if (!isCss) continue
-            val cssPath = resolvePath(opfDir, m.href)
-            val cssDir = if (cssPath.contains('/')) cssPath.substringBeforeLast('/') + "/" else ""
+            val cssPath = resolvePath(opfDir, href)
             val css = readZipText(zf, cssPath) ?: continue
             totalCssRead += css.length
+            if (css.indexOf("font", ignoreCase = true) < 0) continue
+            val cssDir = if (cssPath.contains('/')) cssPath.substringBeforeLast('/') + "/" else ""
 
             // Parse @font-face blocks
-            for (match in fontFaceRegex.findAll(css)) {
+            for (match in FONT_FACE_REGEX.findAll(css)) {
                 val block = match.groupValues[1]
-                val famRaw = familyDeclRegex.find(block)?.groupValues?.get(1)?.trim() ?: ""
+                val famRaw = FAMILY_DECL_REGEX.find(block)?.groupValues?.get(1)?.trim() ?: ""
                 val fam = famRaw.split(',').firstOrNull()?.trim()?.trim('\'', '"') ?: ""
-                for (u in urlRegex.findAll(block)) {
+                for (u in URL_REGEX.findAll(block)) {
                     val rawUrl = u.groupValues[1].substringBefore('#').substringBefore('?')
                     val resolved = normalizeKey(resolvePath(cssDir, rawUrl))
                     if (fam.isNotEmpty()) {
@@ -231,8 +263,8 @@ class EpubParser(private val file: File) : BookParser {
             }
 
             // Strip @font-face blocks before collecting referenced font-family names
-            val cssWithoutFace = fontFaceRegex.replace(css, "")
-            for (fm in familyDeclRegex.findAll(cssWithoutFace)) {
+            val cssWithoutFace = FONT_FACE_REGEX.replace(css, "")
+            for (fm in FAMILY_DECL_REGEX.findAll(cssWithoutFace)) {
                 val rawList = fm.groupValues[1]
                 for (part in rawList.split(',')) {
                     val clean = part.trim().trim('\'', '"').trim()
@@ -243,10 +275,12 @@ class EpubParser(private val file: File) : BookParser {
             }
         }
 
-        // 2. Collect embedded font files from manifest and ZIP entries
-        fun registerFontEntry(entryName: String) {
+        // 2. Collect embedded font files in a single pass over ZIP entries
+        for (ze in zf.listEntries()) {
+            if (ze.isDirectory || !isFontPath(ze.name)) continue
+            val entryName = ze.name
             val norm = normalizeKey(entryName)
-            if (!seenPaths.add(norm)) return
+            if (!seenPaths.add(norm)) continue
             val ext = entryName.substringAfterLast('.', "").lowercase()
             val baseName = entryName.substringAfterLast('/').substringBeforeLast('.')
             val famName = familyByPath[norm] ?: baseName
@@ -254,21 +288,6 @@ class EpubParser(private val file: File) : BookParser {
                 usableFonts.add(BookFontInfo(familyName = famName, zipPath = entryName, format = ext))
             } else if (ext == "woff" || ext == "woff2") {
                 unsupported.add("$famName (.$ext)")
-            }
-        }
-
-        for (m in manifest.values) {
-            if (isFontPath(m.href) || m.mediaType.contains("font", ignoreCase = true)) {
-                val resolved = resolvePath(opfDir, m.href)
-                val ze = findZipEntry(zf, resolved) ?: continue
-                registerFontEntry(ze.name)
-            }
-        }
-        val entries = zf.entries()
-        while (entries.hasMoreElements()) {
-            val ze = entries.nextElement()
-            if (!ze.isDirectory && isFontPath(ze.name)) {
-                registerFontEntry(ze.name)
             }
         }
 
@@ -382,7 +401,7 @@ class EpubParser(private val file: File) : BookParser {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return emptyList()
         val hits = ArrayList<SearchHit>()
-        val zf = zip ?: return hits
+        val zf = archive ?: return hits
         for (idx in spine.indices) {
             if (hits.size >= maxHits) break
             val raw = readZipText(zf, spine[idx].href) ?: continue
@@ -404,10 +423,10 @@ class EpubParser(private val file: File) : BookParser {
 
     override fun close() {
         try {
-            zip?.close()
+            archive?.close()
         } catch (_: Throwable) {
         }
-        zip = null
+        archive = null
     }
 
     private fun parseContainerOpfPath(xml: String): String? {
@@ -423,7 +442,7 @@ class EpubParser(private val file: File) : BookParser {
         return null
     }
 
-    private fun parseOpf(zf: ZipFile, xml: String) {
+    private fun parseOpf(zf: ZipArchive, xml: String) {
         val p = newPullParser(xml)
         var event = p.eventType
         var coverId: String? = null
@@ -437,23 +456,50 @@ class EpubParser(private val file: File) : BookParser {
                     currentTag = local
                     when (local) {
                         "meta" -> {
-                            val name = p.getAttributeValue(null, "name")
-                            val content = p.getAttributeValue(null, "content")
+                            var name: String? = null
+                            var content: String? = null
+                            for (a in 0 until p.attributeCount) {
+                                when (p.getAttributeName(a)) {
+                                    "name" -> name = p.getAttributeValue(a)
+                                    "content" -> content = p.getAttributeValue(a)
+                                }
+                            }
                             if (name == "cover" && !content.isNullOrBlank()) coverId = content
                         }
                         "item" -> {
-                            val id = p.getAttributeValue(null, "id") ?: ""
-                            val href = p.getAttributeValue(null, "href") ?: ""
-                            val mediaType = p.getAttributeValue(null, "media-type") ?: ""
-                            val props = p.getAttributeValue(null, "properties") ?: ""
+                            var id = ""
+                            var href = ""
+                            var mediaType = ""
+                            var props = ""
+                            for (a in 0 until p.attributeCount) {
+                                when (p.getAttributeName(a)) {
+                                    "id" -> id = p.getAttributeValue(a) ?: ""
+                                    "href" -> href = p.getAttributeValue(a) ?: ""
+                                    "media-type" -> mediaType = p.getAttributeValue(a) ?: ""
+                                    "properties" -> props = p.getAttributeValue(a) ?: ""
+                                }
+                            }
                             if (id.isNotEmpty() && href.isNotEmpty()) {
                                 manifest[id] = ManifestItem(id, href, mediaType, props)
                                 if (props.contains("cover-image")) coverHref = href
+                                if (navHref == null && props.contains("nav")) navHref = href
+                                if (ncxHref == null && (mediaType.contains("dtbncx") || href.endsWith(".ncx", ignoreCase = true))) {
+                                    ncxHref = href
+                                }
+                                if (mediaType.contains("css", ignoreCase = true) || href.endsWith(".css", ignoreCase = true)) {
+                                    cssHrefs.add(href)
+                                }
                             }
                         }
                         "itemref" -> {
-                            val idRef = p.getAttributeValue(null, "idref")
-                            val linear = p.getAttributeValue(null, "linear")
+                            var idRef: String? = null
+                            var linear: String? = null
+                            for (a in 0 until p.attributeCount) {
+                                when (p.getAttributeName(a)) {
+                                    "idref" -> idRef = p.getAttributeValue(a)
+                                    "linear" -> linear = p.getAttributeValue(a)
+                                }
+                            }
                             if (!idRef.isNullOrBlank() && linear != "no") spineIds.add(idRef)
                         }
                     }
@@ -476,7 +522,7 @@ class EpubParser(private val file: File) : BookParser {
                                 }
                             }
                             "description" -> {
-                                val clean = HtmlLiteParser.stripToPlainText(txt).replace("""\s+""".toRegex(), " ").trim()
+                                val clean = HtmlLiteParser.stripToPlainText(txt).replace(WS_RUN_REGEX, " ").trim()
                                 if (clean.isNotEmpty()) metadataMap.putIfAbsent("Description", clean.take(360))
                             }
                         }
@@ -492,10 +538,11 @@ class EpubParser(private val file: File) : BookParser {
         }
 
         var cumulative = 0L
+        spine.ensureCapacity(spineIds.size)
         spineIds.forEachIndexed { i, id ->
             val item = manifest[id] ?: return@forEachIndexed
             val path = resolvePath(opfDir, item.href)
-            val ze = findZipEntry(zf, path)
+            val ze = zf.findEntry(path)
             val sz = (ze?.size ?: 1024L).coerceAtLeast(256L)
             spine.add(SpineEntry(path, "Chapter ${i + 1}", sz, cumulative))
             cumulative += sz
@@ -503,15 +550,43 @@ class EpubParser(private val file: File) : BookParser {
         approxChars = cumulative
     }
 
-    private fun parseNcxToc(xml: String, ncxPath: String) {
+    private class SpineLookup(
+        val hrefToIndex: HashMap<String, Int>,
+        val fileNameToIndex: HashMap<String, Int>
+    ) {
+        fun resolve(normalizedPath: String): Int {
+            hrefToIndex[normalizedPath]?.let { return it }
+            val fileName = normalizedPath.substringAfterLast('/')
+            if (fileName.isNotEmpty()) {
+                fileNameToIndex[fileName]?.let { return it }
+            }
+            return -1
+        }
+    }
+
+    private fun buildSpineLookup(): SpineLookup {
+        val cap = (spine.size * 4 / 3) + 1
+        val hrefToIndex = HashMap<String, Int>(cap)
+        val fileNameToIndex = HashMap<String, Int>(cap)
+        for (i in spine.indices) {
+            val norm = normalizeKey(spine[i].href)
+            hrefToIndex.putIfAbsent(norm, i)
+            val fileName = norm.substringAfterLast('/')
+            if (fileName.isNotEmpty()) {
+                fileNameToIndex.putIfAbsent(fileName, i)
+            }
+        }
+        return SpineLookup(hrefToIndex, fileNameToIndex)
+    }
+
+    private fun parseNcxToc(xml: String, ncxPath: String, lookup: SpineLookup) {
         val ncxDir = if (ncxPath.contains('/')) ncxPath.substringBeforeLast('/') + "/" else ""
         val p = newPullParser(xml)
         var event = p.eventType
         var inLabel = false
         var inText = false
-        var currentLabel = ""
+        val currentLabel = StringBuilder()
         var depth = -1
-        val hrefToIndex = spine.mapIndexed { i, s -> normalizeKey(s.href) to i }.toMap()
 
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
@@ -523,19 +598,19 @@ class EpubParser(private val file: File) : BookParser {
                         "content" -> {
                             val src = p.getAttributeValue(null, "src")?.substringBefore('#')
                             if (!src.isNullOrBlank()) {
-                                val resolved = normalizeKey(resolvePath(ncxDir, src))
-                                val idx = hrefToIndex[resolved] ?: spine.indexOfFirst {
-                                    normalizeKey(it.href).endsWith(resolved.substringAfterLast('/'))
+                                if (currentLabel.isNotBlank()) {
+                                    val resolved = normalizeKey(resolvePath(ncxDir, src))
+                                    val idx = lookup.resolve(resolved)
+                                    if (idx >= 0) {
+                                        tocList.add(TocItem(currentLabel.toString().trim(), idx, depth.coerceAtLeast(0)))
+                                    }
                                 }
-                                if (idx >= 0 && currentLabel.isNotBlank()) {
-                                    tocList.add(TocItem(currentLabel.trim(), idx, depth.coerceAtLeast(0)))
-                                }
-                                currentLabel = ""
+                                currentLabel.setLength(0)
                             }
                         }
                     }
                 }
-                XmlPullParser.TEXT -> if (inText) currentLabel += p.text ?: ""
+                XmlPullParser.TEXT -> if (inText) p.text?.let { currentLabel.append(it) }
                 XmlPullParser.END_TAG -> {
                     when (p.name.substringAfterLast(':').lowercase()) {
                         "text" -> inText = false
@@ -548,14 +623,13 @@ class EpubParser(private val file: File) : BookParser {
         }
     }
 
-    private fun parseNavToc(xml: String, navPath: String) {
+    private fun parseNavToc(xml: String, navPath: String, lookup: SpineLookup) {
         val navDir = if (navPath.contains('/')) navPath.substringBeforeLast('/') + "/" else ""
-        val hrefToIndex = spine.mapIndexed { i, s -> normalizeKey(s.href) to i }.toMap()
         val p = newPullParser(xml)
         var event = p.eventType
         var inTocNav = false
         var currentHref: String? = null
-        var currentLabel = StringBuilder()
+        val currentLabel = StringBuilder()
         var depth = 0
 
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -573,18 +647,15 @@ class EpubParser(private val file: File) : BookParser {
                     }
                 }
                 XmlPullParser.TEXT -> if (inTocNav && currentHref != null) {
-                    currentLabel.append(p.text ?: "")
+                    p.text?.let { currentLabel.append(it) }
                 }
                 XmlPullParser.END_TAG -> {
                     val local = p.name.substringAfterLast(':').lowercase()
                     if (inTocNav && local == "a" && currentHref != null) {
                         val resolved = normalizeKey(resolvePath(navDir, currentHref!!))
-                        val idx = hrefToIndex[resolved] ?: spine.indexOfFirst {
-                            normalizeKey(it.href).endsWith(resolved.substringAfterLast('/'))
-                        }
-                        val label = currentLabel.toString().trim()
-                        if (idx >= 0 && label.isNotEmpty()) {
-                            tocList.add(TocItem(label, idx, (depth - 1).coerceAtLeast(0)))
+                        val idx = lookup.resolve(resolved)
+                        if (idx >= 0 && currentLabel.isNotBlank()) {
+                            tocList.add(TocItem(currentLabel.toString().trim(), idx, (depth - 1).coerceAtLeast(0)))
                         }
                         currentHref = null
                     } else if (inTocNav && local == "ol") {
@@ -605,44 +676,87 @@ class EpubParser(private val file: File) : BookParser {
         if (firstLt > 0) s = s.substring(firstLt)
         // Strip trailing noise after the root closing tag (e.g. stray ``` from machine translation)
         val closeIdx = s.lastIndexOf(closingTag, ignoreCase = true)
-        if (closeIdx >= 0) {
+        if (closeIdx >= 0 && closeIdx + closingTag.length < s.length) {
             s = s.substring(0, closeIdx + closingTag.length)
         }
-        // Escape bare ampersands that aren't already XML/numeric entities
-        if (s.indexOf('&') >= 0) {
-            s = BARE_AMP_REGEX.replace(s, "&amp;")
+        // Escape bare ampersands without allocating when all entities are already valid XML
+        return if (s.indexOf('&') >= 0) escapeBareAmpersands(s) else s
+    }
+
+    private fun escapeBareAmpersands(s: String): String {
+        val len = s.length
+        var amp = s.indexOf('&')
+        var sb: StringBuilder? = null
+        var copiedUpTo = 0
+        while (amp >= 0) {
+            if (!isValidXmlEntityAt(s, amp, len)) {
+                val out = sb ?: StringBuilder(len + 16).also { sb = it }
+                out.append(s, copiedUpTo, amp).append("&amp;")
+                copiedUpTo = amp + 1
+            }
+            amp = s.indexOf('&', amp + 1)
         }
-        return s
+        val out = sb ?: return s
+        if (copiedUpTo < len) out.append(s, copiedUpTo, len)
+        return out.toString()
+    }
+
+    private fun isValidXmlEntityAt(s: String, amp: Int, len: Int): Boolean {
+        val semi = s.indexOf(';', amp + 1)
+        if (semi <= amp + 1 || semi - amp > 12) return false
+        val bodyStart = amp + 1
+        val bodyLen = semi - bodyStart
+        val first = s[bodyStart]
+        if (first == '#') {
+            if (bodyLen < 2) return false
+            val second = s[bodyStart + 1]
+            return if (second == 'x' || second == 'X') {
+                if (bodyLen < 3) return false
+                for (i in bodyStart + 2 until semi) {
+                    val c = s[i]
+                    if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return false
+                }
+                true
+            } else {
+                for (i in bodyStart + 1 until semi) {
+                    if (s[i] !in '0'..'9') return false
+                }
+                true
+            }
+        }
+        return when (bodyLen) {
+            2 -> s.regionMatches(bodyStart, "lt", 0, 2) || s.regionMatches(bodyStart, "gt", 0, 2)
+            3 -> s.regionMatches(bodyStart, "amp", 0, 3)
+            4 -> s.regionMatches(bodyStart, "quot", 0, 4) || s.regionMatches(bodyStart, "apos", 0, 4)
+            else -> false
+        }
     }
 
     private fun newPullParser(xml: String): XmlPullParser {
-        val factory = XmlPullParserFactory.newInstance()
-        factory.isNamespaceAware = false
+        val factory = XML_PARSER_FACTORY.get()!!
         val parser = factory.newPullParser()
         parser.setInput(StringReader(xml))
         return parser
     }
 
-    private fun readZipText(zf: ZipFile, path: String): String? {
-        val entry = findZipEntry(zf, path) ?: return null
-        return zf.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+    private fun readZipText(zf: ZipArchive, path: String): String? {
+        val bytes = zf.readEntryBytesByName(path, MAX_DIRECT_READ_BYTES) ?: return null
+        return bytes.toString(Charsets.UTF_8)
     }
 
-    private fun findZipEntry(zf: ZipFile, rawPath: String) =
-        zf.getEntry(rawPath)
-            ?: zf.getEntry(urlDecode(rawPath))
-            ?: zf.getEntry(rawPath.trimStart('/'))
-
-    private fun normalizeKey(path: String): String = urlDecode(path).replace('\\', '/').trimStart('/').lowercase()
-
-    private fun urlDecode(s: String): String = try {
-        java.net.URLDecoder.decode(s, "UTF-8")
-    } catch (_: Throwable) {
-        s
+    private fun readEntryText(zf: ZipArchive, entry: ZipArchive.ArchiveEntry): String? {
+        val bytes = zf.readEntryBytes(entry, MAX_DIRECT_READ_BYTES) ?: return null
+        return bytes.toString(Charsets.UTF_8)
     }
+
+    private fun normalizeKey(path: String): String =
+        ZipArchive.urlDecodeIfEncoded(path).replace('\\', '/').trimStart('/').lowercase()
 
     private fun resolvePath(baseDir: String, relative: String): String {
         if (relative.startsWith("/")) return relative.trimStart('/')
+        if (relative.indexOf('\\') < 0 && !relative.contains("..") && !relative.contains("./")) {
+            return if (baseDir.isEmpty()) relative else baseDir + relative
+        }
         val combined = (baseDir + relative).replace('\\', '/')
         val parts = ArrayList<String>()
         for (seg in combined.split('/')) {
@@ -656,7 +770,14 @@ class EpubParser(private val file: File) : BookParser {
     }
 
     companion object {
-        private val BARE_AMP_REGEX = Regex("&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)")
+        private const val MAX_DIRECT_READ_BYTES = 16L * 1024L * 1024L
+        private val XML_PARSER_FACTORY = object : ThreadLocal<XmlPullParserFactory>() {
+            override fun initialValue(): XmlPullParserFactory =
+                XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+        }
+        private val FONT_FACE_REGEX = Regex("""@font-face\s*\{([^}]*)\}""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private val FAMILY_DECL_REGEX = Regex("""font-family\s*:\s*([^;}{\n]+)""", RegexOption.IGNORE_CASE)
+        private val URL_REGEX = Regex("""url\(\s*['"]?([^)'"\s]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
         private val FONT_NORMALIZE_REGEX = Regex("[^\\p{L}\\p{N}]")
         private val H1_HEADING_REGEX = Regex("<h1\\b[^>]*>([\\s\\S]*?)</h1>", RegexOption.IGNORE_CASE)
         private val WS_RUN_REGEX = Regex("\\s+")
