@@ -2,6 +2,18 @@
 
 All notable changes to Paperlight are documented in this file.
 
+## [v1.3.5] — 2026-12-27
+
+### Fixed
+- **Startup crash on Android 16 (API 30+ `DecorView` ordering):** Moved `UiUtils.applySystemBars()` / `applyWindowFlags()` after `setContentView()` in `MainActivity`, `SettingsActivity`, and `ReaderActivity`, and ensured `window.decorView` is initialized before calling `window.insetsController` in `UiUtils`. This fixes the immediate launch `NullPointerException` (`DecorView.getWindowInsetsController() on a null object reference`) seen on Android 16 devices.
+
+### Changed
+- **Reorganized Settings into grouped categories:** Replaced the single long scrolling screen with a 2-level hub featuring **Appearance**, **Library & Layout**, **Reading & Controls**, **Performance & Engine**, and **Backup & Data**, complete with live status summaries, grouped cards with hairline dividers, preserved scroll position, back navigation to the hub, a confirmation dialog before clearing reading history, and dynamic app version display in the **About** card (fixing the previously hardcoded `v1.3.2`).
+- **Cleaner library header:** Removed the subtitle line below the **Paperlight** title (and its unused **Show Header Subtitle** toggle in Settings) and removed the uppercase library/sort label (`MAIN LIBRARY (…) · RECENTLY READ`) during normal browsing while preserving `RESULTS (…)` during search and **Rescan Folder** for folder-linked libraries.
+- **Low RAM Mode rename & default:** Renamed **2 GB RAM Safe Mode** to **Low RAM Mode** (and the reader engine badge to `· Low-RAM`) and turned it off by default for new installs and unset preferences (with **Slide** page turns as the default).
+
+---
+
 ## [v1.3.4] — 2026-12-26
 
 ### Fixed

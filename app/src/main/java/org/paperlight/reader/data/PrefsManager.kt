@@ -26,9 +26,9 @@ class PrefsManager(context: Context) {
         if (!sp.contains(KEY_INIT_DONE)) {
             sp.edit()
                 .putBoolean(KEY_INIT_DONE, true)
-                .putBoolean(KEY_LOW_RAM_MODE, isSystemLowRamDevice)
+                .putBoolean(KEY_LOW_RAM_MODE, false)
                 .putInt(KEY_ENGINE_MODE, EngineMode.RICH.ordinal)
-                .putInt(KEY_PAGE_TURN_MODE, if (isSystemLowRamDevice) PageTurnMode.INSTANT.ordinal else PageTurnMode.SLIDE.ordinal)
+                .putInt(KEY_PAGE_TURN_MODE, PageTurnMode.SLIDE.ordinal)
                 .apply()
         }
         // Migrate removed CLASSIC engine (v1.x ordinal 0) safely to RICH
@@ -47,7 +47,7 @@ class PrefsManager(context: Context) {
         set(v) = sp.edit().putInt(KEY_ENGINE_MODE, v.ordinal).apply()
 
     var lowRamMode: Boolean
-        get() = sp.getBoolean(KEY_LOW_RAM_MODE, isSystemLowRamDevice)
+        get() = sp.getBoolean(KEY_LOW_RAM_MODE, false)
         set(v) = sp.edit().putBoolean(KEY_LOW_RAM_MODE, v).apply()
 
     var theme: ReadingTheme

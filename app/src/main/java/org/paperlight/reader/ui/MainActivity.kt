@@ -54,7 +54,6 @@ class MainActivity : Activity() {
     private val dateFmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
 
     private lateinit var root: FrameLayout
-    private lateinit var headerSubtitle: TextView
     private lateinit var searchBar: LinearLayout
     private lateinit var searchInput: EditText
     private lateinit var libraryChipsScroll: HorizontalScrollView
@@ -110,7 +109,6 @@ class MainActivity : Activity() {
     private fun buildUi() {
         val theme = app.prefs.effectiveTheme(this)
         lastLayoutFingerprint = app.prefs.uiLayoutFingerprint(this)
-        UiUtils.applySystemBars(this, theme)
 
         val pad = UiUtils.dp(this, 18f)
         root = FrameLayout(this).apply {
@@ -138,14 +136,6 @@ class MainActivity : Activity() {
             typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
             setTextColor(theme.text)
         })
-        headerSubtitle = TextView(this).apply {
-            val modeLabel = if (app.prefs.lowRamMode) "2 GB Safe Mode" else app.prefs.engineMode.title
-            text = "$modeLabel · Offline · Zero Ads"
-            textSize = 11.5f
-            setTextColor(theme.muted)
-            visibility = if (app.prefs.showHeaderSubtitle) View.VISIBLE else View.GONE
-        }
-        titleStack.addView(headerSubtitle)
         topBar.addView(titleStack)
 
         topBar.addView(UiUtils.iconButton(this, R.drawable.ic_search, theme.text, 38f) {
@@ -402,6 +392,7 @@ class MainActivity : Activity() {
         root.addView(loadingOverlay)
 
         setContentView(root)
+        UiUtils.applySystemBars(this, theme)
         UiUtils.applySystemBarPadding(root)
     }
 
@@ -596,37 +587,46 @@ class MainActivity : Activity() {
             continueFab.visibility = View.GONE
         }
 
-        // Section label row (+ optional Rescan button if folder-linked)
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiUtils.dp(this@MainActivity, 16f), 0, UiUtils.dp(this@MainActivity, 8f))
-        }
-        headerRow.addView(TextView(this).apply {
-            text = if (currentQuery.isEmpty()) {
-                "${activeLib?.name?.uppercase() ?: "LIBRARY"} (${books.size}) · ${app.prefs.sortOrder.label.uppercase()}"
-            } else {
-                "RESULTS (${books.size})"
+        // Section row (only shown for search results or folder-linked Rescan action)
+        val hasRescan = !activeLib?.folderUri.isNullOrEmpty() && currentQuery.isEmpty()
+        if (currentQuery.isNotEmpty() || hasRescan) {
+            val headerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, UiUtils.dp(this@MainActivity, 12f), 0, UiUtils.dp(this@MainActivity, 8f))
             }
-            textSize = 11f
-            letterSpacing = 0.08f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setTextColor(theme.muted)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        if (!activeLib?.folderUri.isNullOrEmpty() && currentQuery.isEmpty()) {
-            headerRow.addView(TextView(this).apply {
-                text = "Rescan Folder"
-                textSize = 11.5f
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                setTextColor(theme.accent)
-                setPadding(UiUtils.dp(this@MainActivity, 8f), UiUtils.dp(this@MainActivity, 2f), UiUtils.dp(this@MainActivity, 2f), UiUtils.dp(this@MainActivity, 2f))
-                setOnClickListener {
-                    rescanLibraryFolder(activeLib!!)
-                }
+            if (currentQuery.isNotEmpty()) {
+                headerRow.addView(TextView(this).apply {
+                    text = "RESULTS (${books.size})"
+                    textSize = 11f
+                    letterSpacing = 0.08f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setTextColor(theme.muted)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+            } else {
+                headerRow.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+                })
+            }
+            if (hasRescan) {
+                headerRow.addView(TextView(this).apply {
+                    text = "Rescan Folder"
+                    textSize = 11.5f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setTextColor(theme.accent)
+                    setPadding(UiUtils.dp(this@MainActivity, 8f), UiUtils.dp(this@MainActivity, 2f), UiUtils.dp(this@MainActivity, 2f), UiUtils.dp(this@MainActivity, 2f))
+                    setOnClickListener {
+                        rescanLibraryFolder(activeLib!!)
+                    }
+                })
+            }
+            contentContainer.addView(headerRow)
+        } else {
+            contentContainer.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, UiUtils.dp(this@MainActivity, 10f))
             })
         }
-        contentContainer.addView(headerRow)
 
         if (books.isEmpty()) {
             addMutedMessage("No books match \"$currentQuery\".", theme)

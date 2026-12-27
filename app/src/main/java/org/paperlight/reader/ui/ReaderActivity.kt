@@ -156,8 +156,8 @@ class ReaderActivity : Activity() {
         appliedCbzRtl = app.prefs.cbzRtlMode
         appliedStatusStripPos = app.prefs.statusStripPosition
 
-        applyWindowFlags()
         buildShell()
+        applyWindowFlags()
         showLoading(true)
 
         // Resolve file/SAF URI off the UI thread so large content:// books never cause an ANR
@@ -580,7 +580,7 @@ class ReaderActivity : Activity() {
         return when (b.format) {
             BookFormat.PDF -> "Native PdfRenderer" + if (app.prefs.lowRamMode) " · Low-RAM" else ""
             BookFormat.CBZ -> "Native Image Viewer" + if (app.prefs.cbzRtlMode) " · Manga RTL" else ""
-            else -> activeEngineMode.title + if (app.prefs.lowRamMode) " · 2GB Safe" else ""
+            else -> activeEngineMode.title + if (app.prefs.lowRamMode) " · Low-RAM" else ""
         }
     }
 

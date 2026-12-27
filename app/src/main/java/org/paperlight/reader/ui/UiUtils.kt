@@ -67,6 +67,8 @@ object UiUtils {
         @Suppress("DEPRECATION")
         w.navigationBarColor = theme.bg
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Ensure DecorView is installed before calling PhoneWindow.getInsetsController()
+            w.decorView
             val ctrl = w.insetsController
             val flag = if (!theme.isDark) {
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -95,6 +97,8 @@ object UiUtils {
     fun applyImmersiveMode(activity: Activity, immersive: Boolean, theme: ReadingTheme) {
         val w = activity.window
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Ensure DecorView is installed before calling PhoneWindow.getInsetsController()
+            w.decorView
             val ctrl = w.insetsController ?: return
             if (immersive) {
                 ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
