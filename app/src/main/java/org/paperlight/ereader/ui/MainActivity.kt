@@ -2358,14 +2358,23 @@ class MainActivity : Activity() {
     }
 
     private fun importUris(uris: List<Uri>, openFirst: Boolean = false) {
-        loadingLabel.text = "   Importing book…"
+        loadingLabel.text = if (uris.size > 1) "   Importing (0/${uris.size})…" else "   Importing book…"
         loadingOverlay.visibility = View.VISIBLE
         val libId = app.prefs.activeLibraryId
         app.ioExecutor.execute {
-            val imported = ArrayList<Book>()
-            for (u in uris) {
-                BookImporter.importUri(this, u, app.db, app.coverCache, app.prefs.lowRamMode, libraryId = libId)?.let {
-                    imported.add(it)
+            val imported = BookImporter.importUrisBatch(
+                context = this,
+                uris = uris,
+                db = app.db,
+                coverCache = app.coverCache,
+                lowRam = app.prefs.lowRamMode,
+                libraryId = libId,
+                preserveSingleForOpen = openFirst || uris.size == 1
+            ) { done, total ->
+                if (total > 1) {
+                    mainHandler.post {
+                        loadingLabel.text = "   Importing ($done/$total)…"
+                    }
                 }
             }
             mainHandler.post {

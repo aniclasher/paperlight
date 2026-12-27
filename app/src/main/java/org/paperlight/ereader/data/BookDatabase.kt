@@ -74,6 +74,7 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         )
         db.execSQL("CREATE INDEX idx_books_lib ON books(library_id)")
         db.execSQL("CREATE INDEX idx_books_fav ON books(is_favorite)")
+        db.execSQL("CREATE INDEX idx_books_source_key ON books(source_key)")
         db.execSQL("CREATE INDEX idx_bookmarks_book ON bookmarks(book_id)")
         db.execSQL("CREATE INDEX idx_history_time ON history(opened_at DESC)")
     }
@@ -118,6 +119,9 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_books_lib ON books(library_id)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_books_fav ON books(is_favorite)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_time ON history(opened_at DESC)")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_books_source_key ON books(source_key)")
         }
     }
 
@@ -228,6 +232,53 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
             put("source_key", book.sourceKey)
         }
         return writableDatabase.insertWithOnConflict("books", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun insertBooksBatch(books: List<Book>): List<Book> {
+        if (books.isEmpty()) return emptyList()
+        val result = ArrayList<Book>(books.size)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues(16)
+            for (book in books) {
+                cv.clear()
+                cv.put("library_id", book.libraryId)
+                cv.put("title", book.title)
+                cv.put("author", book.author)
+                cv.put("format", book.format.name)
+                cv.put("file_path", book.filePath)
+                cv.put("cover_path", book.coverPath)
+                cv.put("file_size", book.fileSizeBytes)
+                cv.put("chapter_count", book.chapterCount)
+                cv.put("current_chapter", book.currentChapter)
+                cv.put("current_char_offset", book.currentCharOffset)
+                cv.put("progress", book.progress)
+                cv.put("added_at", book.addedAt)
+                cv.put("last_read_at", book.lastReadAt)
+                cv.put("finished", if (book.finished) 1 else 0)
+                cv.put("is_favorite", if (book.isFavorite) 1 else 0)
+                cv.put("source_key", book.sourceKey)
+                val id = db.insertWithOnConflict("books", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                if (id > 0L) result.add(book.copy(id = id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return result
+    }
+
+    @Synchronized
+    fun getAllSourceKeys(): HashSet<String> {
+        val set = HashSet<String>()
+        readableDatabase.rawQuery("SELECT source_key FROM books WHERE source_key IS NOT NULL", null).use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.let { if (it.isNotEmpty()) set.add(it) }
+            }
+        }
+        return set
     }
 
     @Synchronized
@@ -491,6 +542,6 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
 
     companion object {
         private const val DB_NAME = "paperlight.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

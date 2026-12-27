@@ -6,6 +6,17 @@ For earlier `v1.0.0` – `v1.3.5` builds (under the former `org.paperlight.reade
 
 ---
 
+## [v2.1.0] — 2026-12-27
+
+### Performance
+- **Parallel batch imports & single SQLite transaction:** `BookImporter.importDiscovered()` and `importUrisBatch()` now extract book metadata and cover thumbnails in parallel (up to 4 threads, capped at 2 in Low RAM Mode), insert all imported books in one transaction (`BookDatabase.insertBooksBatch()`), and throttle UI progress updates (~80 ms) instead of spamming the main thread per file.
+- **Indexed & O(1) duplicate detection:** Added `idx_books_source_key` (DB v3) and `BookDatabase.getAllSourceKeys()` so folder and whole-device scans perform a single query with O(1) `HashSet` lookups instead of N+1 full table scans.
+- **Zero-copy PDF `content://` imports:** Opens SAF PDFs directly via `ContentResolver.openFileDescriptor()` for `PdfRenderer` cover/page-count extraction instead of copying the entire PDF into `cacheDir`.
+- **Probe-file reuse & larger stream buffers:** Increased opaque `content://` stream buffers from `16 KB` to `128 KB` (in both `BookImporter` and `BookSource`), combined `DISPLAY_NAME` + `SIZE` into one query (skipping duplicates before copying), and reused the freshly imported probe file directly as `active_book` (`current.src` marker) so opening a book immediately after importing never copies it a second time.
+- **Faster scans & CBZ cover extraction:** Replaced `CBZ` entry sorting/list allocation with a single-pass count + lexicographical min scan, and checked file extensions before `stat()`/`length()` in `scanWholeDevice()`.
+
+---
+
 ## [v2.0.0] — 2026-12-27
 
 ### Breaking Changes

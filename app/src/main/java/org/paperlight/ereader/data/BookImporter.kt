@@ -12,9 +12,17 @@ import org.paperlight.ereader.parsers.ParserFactory
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 
 object BookImporter {
+
+    private const val STREAM_BUFFER_BYTES = 128 * 1024
+    private const val PROGRESS_THROTTLE_MS = 80L
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
 
     data class DiscoveredBook(
         val name: String,
@@ -41,15 +49,106 @@ object BookImporter {
         libraryId: Long = 1L,
         knownName: String? = null,
         knownSize: Long = -1L,
-        skipDuplicates: Boolean = false
+        skipDuplicates: Boolean = false,
+        preserveForOpen: Boolean = false
     ): Book? {
-        val displayName = knownName ?: queryDisplayName(context, uri) ?: "Book_${System.currentTimeMillis()}"
+        val prepared = prepareBookFromUri(
+            context, uri, coverCache, lowRam, libraryId,
+            knownName = knownName, knownSize = knownSize,
+            existingKeys = if (skipDuplicates) db.getAllSourceKeys() else null,
+            skipDuplicates = skipDuplicates,
+            preserveForOpen = preserveForOpen
+        ) ?: return null
+        val id = db.insertBook(prepared)
+        return prepared.copy(id = id)
+    }
+
+    /** Parallel batch import for SAF URIs with single-transaction DB insert and throttled progress. */
+    fun importUrisBatch(
+        context: Context,
+        uris: List<Uri>,
+        db: BookDatabase,
+        coverCache: CoverCache,
+        lowRam: Boolean,
+        libraryId: Long = 1L,
+        preserveSingleForOpen: Boolean = false,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null
+    ): List<Book> {
+        if (uris.isEmpty()) return emptyList()
+        if (uris.size == 1) {
+            onProgress?.invoke(1, 1)
+            val single = importUri(
+                context, uris[0], db, coverCache, lowRam, libraryId,
+                skipDuplicates = false, preserveForOpen = preserveSingleForOpen
+            )
+            return if (single != null) listOf(single) else emptyList()
+        }
+
+        val workerCount = workerPoolSize(lowRam, uris.size)
+        val pool = Executors.newFixedThreadPool(workerCount)
+        val done = AtomicInteger(0)
+        val lastUiMs = AtomicLong(0L)
+        val total = uris.size
+        val prepared = ArrayList<Book>(total)
+        try {
+            val futures = uris.map { u ->
+                pool.submit<Book?> {
+                    val book = try {
+                        prepareBookFromUri(
+                            context, u, coverCache, lowRam, libraryId,
+                            knownName = null, knownSize = -1L,
+                            existingKeys = null, skipDuplicates = false,
+                            preserveForOpen = false
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    reportThrottledProgress(done.incrementAndGet(), total, lastUiMs) { d, t ->
+                        onProgress?.invoke(d, t)
+                    }
+                    book
+                }
+            }
+            for (f in futures) {
+                try {
+                    f.get()?.let { prepared.add(it) }
+                } catch (_: Throwable) {}
+            }
+        } finally {
+            pool.shutdown()
+        }
+        return db.insertBooksBatch(prepared)
+    }
+
+    private fun prepareBookFromUri(
+        context: Context,
+        uri: Uri,
+        coverCache: CoverCache,
+        lowRam: Boolean,
+        libraryId: Long,
+        knownName: String?,
+        knownSize: Long,
+        existingKeys: Set<String>?,
+        skipDuplicates: Boolean,
+        preserveForOpen: Boolean
+    ): Book? {
+        val nameAndSize = if (knownName != null && knownSize >= 0L) {
+            knownName to knownSize
+        } else {
+            val queried = queryDisplayNameAndSize(context, uri)
+            val name = knownName ?: queried.first ?: "Book_${System.currentTimeMillis()}"
+            val size = if (knownSize >= 0L) knownSize else queried.second
+            name to size
+        }
+        val displayName = nameAndSize.first
+        val queriedSize = nameAndSize.second
+
         val ext = displayName.substringAfterLast('.', "").lowercase()
         val format = BookFormat.fromExtension(ext) ?: inferFormatFromMime(context.contentResolver.getType(uri))
             ?: return null
 
-        val sourceKey = if (knownSize >= 0L) "$displayName|$knownSize" else null
-        if (skipDuplicates && sourceKey != null && db.existsBySourceKey(sourceKey)) {
+        // Check duplicate BEFORE opening/copying anything when size is already known
+        if (skipDuplicates && queriedSize >= 0L && existingKeys?.contains("$displayName|$queriedSize") == true) {
             return null
         }
 
@@ -59,6 +158,7 @@ object BookImporter {
         val tempForMeta: File?
         val isTempFile: Boolean
         val finalSize: Long
+        var pdfDirectPfd: ParcelFileDescriptor? = null
 
         if (directFile != null) {
             storedRef = directFile.absolutePath
@@ -72,39 +172,37 @@ object BookImporter {
                 )
             } catch (_: Throwable) {}
             storedRef = uri.toString()
-            // Stream once to cacheDir ONLY to read title/author/cover, then delete immediately!
-            val tmpDir = File(context.cacheDir, "import_probe").apply { mkdirs() }
-            val probe = File(tmpDir, "probe_${System.nanoTime()}.${format.name.lowercase()}")
-            var copiedSize = knownSize.coerceAtLeast(0L)
-            val ok = try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(probe).use { output ->
-                        val buf = ByteArray(16 * 1024)
-                        var read: Int
-                        while (input.read(buf).also { read = it } != -1) {
-                            output.write(buf, 0, read)
-                        }
-                    }
+
+            if (format == BookFormat.PDF) {
+                // ZERO-COPY PDF import: open ParcelFileDescriptor directly instead of copying to cache!
+                val pfd = try {
+                    context.contentResolver.openFileDescriptor(uri, "r")
+                } catch (_: Throwable) {
+                    null
                 }
-                if (probe.exists() && probe.length() > 0L) {
-                    copiedSize = probe.length()
-                    true
-                } else false
-            } catch (_: Throwable) {
-                false
+                if (pfd != null) {
+                    pdfDirectPfd = pfd
+                    tempForMeta = null
+                    isTempFile = false
+                    finalSize = if (queriedSize >= 0L) queriedSize else pfd.statSize.coerceAtLeast(0L)
+                } else {
+                    val probe = copyUriToProbeFile(context, uri, format) ?: return null
+                    tempForMeta = probe
+                    isTempFile = true
+                    finalSize = probe.length()
+                }
+            } else {
+                val probe = copyUriToProbeFile(context, uri, format) ?: return null
+                tempForMeta = probe
+                isTempFile = true
+                finalSize = probe.length()
             }
-            if (!ok) {
-                probe.delete()
-                return null
-            }
-            tempForMeta = probe
-            isTempFile = true
-            finalSize = copiedSize
         }
 
         val effectiveKey = "$displayName|$finalSize"
-        if (skipDuplicates && db.existsBySourceKey(effectiveKey)) {
-            if (isTempFile) tempForMeta?.delete()
+        if (skipDuplicates && existingKeys?.contains(effectiveKey) == true) {
+            runCatching { pdfDirectPfd?.close() }
+            if (isTempFile) runCatching { tempForMeta?.delete() }
             return null
         }
 
@@ -115,20 +213,31 @@ object BookImporter {
         var coverPath: String? = null
         var chapterCount = 1
 
-        if (tempForMeta != null) {
-            try {
-                extractMetadata(tempForMeta, format, safeBase, coverCache, lowRam).let { meta ->
-                    meta.title?.let { title = it }
-                    meta.author?.let { author = it }
-                    coverPath = meta.coverPath
-                    chapterCount = meta.chapterCount
+        try {
+            val meta = if (pdfDirectPfd != null) {
+                extractPdfMetadataFromPfd(pdfDirectPfd, safeBase, coverCache, lowRam)
+            } else if (tempForMeta != null) {
+                extractMetadata(tempForMeta, format, safeBase, coverCache, lowRam)
+            } else null
+            meta?.let {
+                it.title?.let { t -> title = t }
+                it.author?.let { a -> author = a }
+                coverPath = it.coverPath
+                chapterCount = it.chapterCount
+            }
+        } finally {
+            runCatching { pdfDirectPfd?.close() }
+            if (isTempFile && tempForMeta != null) {
+                if (preserveForOpen) {
+                    // Reuse the already-copied probe file as active_book so opening skips a 2nd copy!
+                    moveProbeToActiveBook(context, tempForMeta, format, storedRef)
+                } else {
+                    runCatching { tempForMeta.delete() }
                 }
-            } finally {
-                if (isTempFile) runCatching { tempForMeta.delete() }
             }
         }
 
-        val book = Book(
+        return Book(
             libraryId = libraryId,
             title = title,
             author = author,
@@ -141,8 +250,47 @@ object BookImporter {
             lastReadAt = 0L,
             sourceKey = effectiveKey
         )
-        val id = db.insertBook(book)
-        return book.copy(id = id)
+    }
+
+    private fun copyUriToProbeFile(context: Context, uri: Uri, format: BookFormat): File? {
+        val tmpDir = File(context.cacheDir, "import_probe").apply { mkdirs() }
+        val probe = File(tmpDir, "probe_${Thread.currentThread().id}_${System.nanoTime()}.${format.name.lowercase()}")
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(probe).use { output ->
+                    val buf = ByteArray(STREAM_BUFFER_BYTES)
+                    var read: Int
+                    while (input.read(buf).also { read = it } != -1) {
+                        output.write(buf, 0, read)
+                    }
+                }
+            } ?: run {
+                probe.delete()
+                return null
+            }
+            if (probe.exists() && probe.length() > 0L) probe else {
+                probe.delete()
+                null
+            }
+        } catch (_: Throwable) {
+            runCatching { probe.delete() }
+            null
+        }
+    }
+
+    private fun moveProbeToActiveBook(context: Context, probe: File, format: BookFormat, storedRef: String) {
+        try {
+            val activeDir = File(context.cacheDir, "active_book").apply { mkdirs() }
+            activeDir.listFiles()?.forEach { runCatching { it.delete() } }
+            val target = File(activeDir, "current.${format.name.lowercase()}")
+            if (probe.renameTo(target)) {
+                runCatching { File(activeDir, "current.src").writeText(storedRef, Charsets.UTF_8) }
+            } else {
+                runCatching { probe.delete() }
+            }
+        } catch (_: Throwable) {
+            runCatching { probe.delete() }
+        }
     }
 
     private data class ExtractedMeta(
@@ -151,6 +299,41 @@ object BookImporter {
         val coverPath: String?,
         val chapterCount: Int
     )
+
+    private fun extractPdfMetadataFromPfd(
+        pfd: ParcelFileDescriptor,
+        safeBase: String,
+        coverCache: CoverCache,
+        lowRam: Boolean
+    ): ExtractedMeta {
+        var coverPath: String? = null
+        var chapterCount = 1
+        try {
+            PdfRenderer(pfd).use { renderer ->
+                chapterCount = renderer.pageCount.coerceAtLeast(1)
+                if (renderer.pageCount > 0) {
+                    val page = renderer.openPage(0)
+                    try {
+                        val targetW = 300
+                        val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * targetW)
+                            .toInt().coerceIn(200, 520)
+                        // PdfRenderer strictly requires ARGB_8888 (RGB_565 throws IllegalArgumentException)
+                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        try {
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            coverPath = coverCache.saveCoverBitmap(safeBase, bmp)
+                        } finally {
+                            bmp.recycle()
+                        }
+                    } finally {
+                        page.close()
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+        return ExtractedMeta(null, null, coverPath, chapterCount)
+    }
 
     private fun extractMetadata(
         file: File,
@@ -167,42 +350,33 @@ object BookImporter {
             BookFormat.PDF -> {
                 try {
                     ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        PdfRenderer(pfd).use { renderer ->
-                            chapterCount = renderer.pageCount.coerceAtLeast(1)
-                            if (renderer.pageCount > 0) {
-                                val page = renderer.openPage(0)
-                                try {
-                                    val targetW = 300
-                                    val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * targetW)
-                                        .toInt().coerceIn(200, 520)
-                                    val cfg = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-                                    val bmp = Bitmap.createBitmap(targetW, targetH, cfg)
-                                    try {
-                                        bmp.eraseColor(Color.WHITE)
-                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                        coverPath = coverCache.saveCoverBitmap(safeBase, bmp)
-                                    } finally {
-                                        bmp.recycle()
-                                    }
-                                } finally {
-                                    page.close()
-                                }
-                            }
-                        }
+                        val meta = extractPdfMetadataFromPfd(pfd, safeBase, coverCache, lowRam)
+                        coverPath = meta.coverPath
+                        chapterCount = meta.chapterCount
                     }
                 } catch (_: Throwable) {}
             }
             BookFormat.CBZ -> {
                 try {
                     ZipFile(file).use { zf ->
-                        val imgs = zf.entries().asSequence()
-                            .filter { !it.isDirectory && isImageName(it.name) }
-                            .sortedBy { it.name.lowercase() }
-                            .toList()
-                        chapterCount = imgs.size.coerceAtLeast(1)
-                        val first = imgs.firstOrNull()
-                        if (first != null) {
-                            val bytes = zf.getInputStream(first).use { it.readBytes() }
+                        // Single-pass count + first image lookup (zero sorting, zero list allocation)
+                        var count = 0
+                        var firstEntry: java.util.zip.ZipEntry? = null
+                        var firstNameLower: String? = null
+                        val entries = zf.entries()
+                        while (entries.hasMoreElements()) {
+                            val e = entries.nextElement()
+                            if (e.isDirectory || !isImageName(e.name)) continue
+                            count++
+                            val lower = e.name.lowercase()
+                            if (firstNameLower == null || lower < firstNameLower) {
+                                firstNameLower = lower
+                                firstEntry = e
+                            }
+                        }
+                        chapterCount = count.coerceAtLeast(1)
+                        if (firstEntry != null) {
+                            val bytes = zf.getInputStream(firstEntry).use { it.readBytes() }
                             coverPath = coverCache.saveCoverBytes(safeBase, bytes)
                         }
                     }
@@ -238,13 +412,30 @@ object BookImporter {
         libraryId: Long = 1L,
         skipDuplicates: Boolean = true
     ): Book? {
+        val prepared = prepareBookFromLocalFile(
+            srcFile, coverCache, lowRam, libraryId,
+            existingKeys = if (skipDuplicates) db.getAllSourceKeys() else null,
+            skipDuplicates = skipDuplicates
+        ) ?: return null
+        val id = db.insertBook(prepared)
+        return prepared.copy(id = id)
+    }
+
+    private fun prepareBookFromLocalFile(
+        srcFile: File,
+        coverCache: CoverCache,
+        lowRam: Boolean,
+        libraryId: Long,
+        existingKeys: Set<String>?,
+        skipDuplicates: Boolean
+    ): Book? {
         if (!srcFile.exists() || !srcFile.isFile || !srcFile.canRead()) return null
         val displayName = srcFile.name
         val ext = displayName.substringAfterLast('.', "").lowercase()
         val format = BookFormat.fromExtension(ext) ?: return null
         val fileSize = srcFile.length()
         val sourceKey = "$displayName|$fileSize"
-        if (skipDuplicates && db.existsBySourceKey(sourceKey)) return null
+        if (skipDuplicates && existingKeys?.contains(sourceKey) == true) return null
 
         val safeBase = sha1Short(srcFile.absolutePath + "_" + fileSize)
         val fallbackTitle = displayName.substringBeforeLast('.').replace('_', ' ').trim().ifEmpty { "Untitled" }
@@ -254,7 +445,7 @@ object BookImporter {
         meta.title?.let { title = it }
         meta.author?.let { author = it }
 
-        val book = Book(
+        return Book(
             libraryId = libraryId,
             title = title,
             author = author,
@@ -267,8 +458,6 @@ object BookImporter {
             lastReadAt = 0L,
             sourceKey = sourceKey
         )
-        val id = db.insertBook(book)
-        return book.copy(id = id)
     }
 
     /** Fast scan-only pass for a SAF folder tree (copies nothing until user picks items to import). */
@@ -285,6 +474,8 @@ object BookImporter {
         val minBytes = filter.minSizeKb * 1024L
         val maxBytes = if (filter.maxSizeMb > 0L) filter.maxSizeMb * 1024L * 1024L else Long.MAX_VALUE
 
+        // Single query for O(1) duplicate detection instead of N+1 SQLite queries per file
+        val existingKeys = db.getAllSourceKeys()
         val items = ArrayList<DiscoveredBook>()
         var filteredOut = 0
         val stack = ArrayDeque<Triple<String, Int, String>>() // (docId, depth, relLabel)
@@ -307,7 +498,6 @@ object BookImporter {
                         val docId = c.getString(0) ?: continue
                         val name = c.getString(1) ?: continue
                         val mime = c.getString(2) ?: ""
-                        val size = if (c.isNull(3)) -1L else c.getLong(3)
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                             if (!filter.includeSubfolders) continue
                             if (filter.maxDepth > 0 && depth >= filter.maxDepth) continue
@@ -318,11 +508,12 @@ object BookImporter {
                         } else {
                             val ext = name.substringAfterLast('.', "").lowercase()
                             val fmt = BookFormat.fromExtension(ext) ?: inferFormatFromMime(mime) ?: continue
+                            val size = if (c.isNull(3)) -1L else c.getLong(3)
                             if (fmt !in filter.formats || (size >= 0L && (size < minBytes || size > maxBytes))) {
                                 filteredOut++
                                 continue
                             }
-                            val exists = size >= 0L && db.existsBySourceKey("$name|$size")
+                            val exists = size >= 0L && existingKeys.contains("$name|$size")
                             if (exists && filter.skipDuplicates) {
                                 filteredOut++
                                 continue
@@ -362,6 +553,9 @@ object BookImporter {
         val minBytes = filter.minSizeKb * 1024L
         val maxBytes = if (filter.maxSizeMb > 0L) filter.maxSizeMb * 1024L * 1024L else Long.MAX_VALUE
         val ownFilesPath = context.filesDir.absolutePath
+        val primaryPrefix = primary?.absolutePath ?: ""
+        // Single query for O(1) duplicate detection across the entire device scan
+        val existingKeys = db.getAllSourceKeys()
 
         val items = ArrayList<DiscoveredBook>()
         var filteredOut = 0
@@ -371,7 +565,9 @@ object BookImporter {
 
         while (stack.isNotEmpty() && items.size < 1500) {
             val (dir, depth) = stack.removeLast()
-            val canon = try { dir.canonicalPath } catch (_: Throwable) { dir.absolutePath }
+            val absPath = dir.absolutePath
+            if (absPath.startsWith(ownFilesPath)) continue
+            val canon = try { dir.canonicalPath } catch (_: Throwable) { absPath }
             if (!visited.add(canon) || canon.startsWith(ownFilesPath)) continue
 
             val children = try { dir.listFiles() } catch (_: Throwable) { null } ?: continue
@@ -385,21 +581,27 @@ object BookImporter {
                     val lowerDir = name.lowercase()
                     if (excludedKw.any { lowerDir == it || lowerDir.contains(it) }) continue
                     stack.addLast(child to (depth + 1))
-                } else if (child.isFile) {
+                } else {
+                    // Check extension BEFORE stat()/length() to skip thousands of non-book files instantly
                     val ext = name.substringAfterLast('.', "").lowercase()
                     val fmt = BookFormat.fromExtension(ext) ?: continue
-                    val size = child.length()
-                    if (fmt !in filter.formats || size < minBytes || size > maxBytes) {
+                    if (fmt !in filter.formats) {
                         filteredOut++
                         continue
                     }
-                    val exists = db.existsBySourceKey("$name|$size")
+                    if (!child.isFile) continue
+                    val size = child.length()
+                    if (size < minBytes || size > maxBytes) {
+                        filteredOut++
+                        continue
+                    }
+                    val exists = existingKeys.contains("$name|$size")
                     if (exists && filter.skipDuplicates) {
                         filteredOut++
                         continue
                     }
                     val relFolder = child.parentFile?.absolutePath
-                        ?.replace(primary?.absolutePath ?: "", "")
+                        ?.let { if (primaryPrefix.isNotEmpty() && it.startsWith(primaryPrefix)) it.substring(primaryPrefix.length) else it }
                         ?.trimStart('/')
                         ?.ifEmpty { "Internal Storage" } ?: "Storage"
                     items.add(DiscoveredBook(name, fmt, size, relFolder, exists, localFile = child))
@@ -410,7 +612,10 @@ object BookImporter {
         return ScanResult(items, filteredOut, "Whole Device")
     }
 
-    /** Imports only the subset of DiscoveredBook entries the user checked in the selection dialog. */
+    /**
+     * Imports the selected DiscoveredBook entries in parallel (metadata + cover extraction)
+     * and inserts them into SQLite in a single transaction, with throttled UI progress updates.
+     */
     fun importDiscovered(
         context: Context,
         selected: List<DiscoveredBook>,
@@ -420,22 +625,70 @@ object BookImporter {
         libraryId: Long,
         onProgress: ((done: Int, total: Int, name: String) -> Unit)? = null
     ): Int {
-        var added = 0
-        selected.forEachIndexed { idx, item ->
-            onProgress?.invoke(idx + 1, selected.size, item.name)
-            val book = when {
-                item.localFile != null -> importLocalFile(
-                    context, item.localFile, db, coverCache, lowRam, libraryId, skipDuplicates = false
-                )
-                item.contentUri != null -> importUri(
-                    context, item.contentUri, db, coverCache, lowRam, libraryId,
-                    knownName = item.name, knownSize = item.sizeBytes, skipDuplicates = false
-                )
-                else -> null
+        if (selected.isEmpty()) return 0
+        val total = selected.size
+        val workerCount = workerPoolSize(lowRam, total)
+        val pool = Executors.newFixedThreadPool(workerCount)
+        val done = AtomicInteger(0)
+        val lastUiMs = AtomicLong(0L)
+        val prepared = ArrayList<Book>(total)
+        try {
+            val futures: List<Future<Book?>> = selected.map { item ->
+                pool.submit<Book?> {
+                    val book = try {
+                        when {
+                            item.localFile != null -> prepareBookFromLocalFile(
+                                item.localFile, coverCache, lowRam, libraryId,
+                                existingKeys = null, skipDuplicates = false
+                            )
+                            item.contentUri != null -> prepareBookFromUri(
+                                context, item.contentUri, coverCache, lowRam, libraryId,
+                                knownName = item.name, knownSize = item.sizeBytes,
+                                existingKeys = null, skipDuplicates = false,
+                                preserveForOpen = false
+                            )
+                            else -> null
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    reportThrottledProgress(done.incrementAndGet(), total, lastUiMs) { d, t ->
+                        onProgress?.invoke(d, t, item.name)
+                    }
+                    book
+                }
             }
-            if (book != null) added++
+            for (f in futures) {
+                try {
+                    f.get()?.let { prepared.add(it) }
+                } catch (_: Throwable) {}
+            }
+        } finally {
+            pool.shutdown()
         }
-        return added
+        return db.insertBooksBatch(prepared).size
+    }
+
+    private fun workerPoolSize(lowRam: Boolean, itemCount: Int): Int {
+        if (itemCount <= 1) return 1
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+        val cap = if (lowRam) 2 else cores.coerceIn(2, 4)
+        return cap.coerceAtMost(itemCount)
+    }
+
+    private inline fun reportThrottledProgress(
+        done: Int,
+        total: Int,
+        lastUiMs: AtomicLong,
+        emit: (Int, Int) -> Unit
+    ) {
+        val now = System.currentTimeMillis()
+        val prev = lastUiMs.get()
+        if (done == 1 || done >= total || now - prev >= PROGRESS_THROTTLE_MS) {
+            if (done >= total || lastUiMs.compareAndSet(prev, now)) {
+                emit(done, total)
+            }
+        }
     }
 
     /** Creates a clean original sample book so users can immediately test both text engines. */
@@ -522,16 +775,22 @@ Happy reading. Import any `.epub`, `.txt`, `.md`, `.fb2`, `.pdf`, or `.cbz` file
         }
     }
 
-    private fun queryDisplayName(context: Context, uri: Uri): String? {
+    private fun queryDisplayNameAndSize(context: Context, uri: Uri): Pair<String?, Long> {
         if (uri.scheme == "content") {
             try {
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) return c.getString(0)
+                context.contentResolver.query(
+                    uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val name = if (c.isNull(0)) null else c.getString(0)
+                        val size = if (c.isNull(1)) -1L else c.getLong(1)
+                        return name to size
+                    }
                 }
             } catch (_: Throwable) {
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/')
+        return uri.lastPathSegment?.substringAfterLast('/') to -1L
     }
 
     private fun inferFormatFromMime(mime: String?): BookFormat? = when (mime?.lowercase()) {
@@ -546,7 +805,7 @@ Happy reading. Import any `.epub`, `.txt`, `.md`, `.fb2`, `.pdf`, or `.cbz` file
 
     private fun isImageName(name: String): Boolean {
         val ext = name.substringAfterLast('.', "").lowercase()
-        return ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+        return ext in IMAGE_EXTENSIONS
     }
 
     private fun sha1Short(input: String): String {

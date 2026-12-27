@@ -220,7 +220,7 @@ class SettingsActivity : Activity() {
         val versionName = runCatching {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: "2.0.0"
+        }.getOrNull() ?: "2.1.0"
 
         val aboutCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

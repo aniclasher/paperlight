@@ -110,22 +110,34 @@ object BookSource {
         tryResolveDirectFile(uri)?.let { return it }
 
         val tempDir = File(context.cacheDir, "active_book").apply { mkdirs() }
+        val tempFile = File(tempDir, "current.${format.name.lowercase()}")
+        val markerFile = File(tempDir, "current.src")
+        // Reuse cached copy if it already matches this exact storedPath (e.g. just imported!)
+        if (tempFile.exists() && tempFile.length() > 0L && markerFile.exists()) {
+            val cachedSrc = runCatching { markerFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (cachedSrc == storedPath) {
+                return tempFile
+            }
+        }
         // Clear any previous cached book so at most ONE opaque URI book is ever cached
         tempDir.listFiles()?.forEach { runCatching { it.delete() } }
-        val tempFile = File(tempDir, "current.${format.name.lowercase()}")
         return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    val buf = ByteArray(64 * 1024)
+                    val buf = ByteArray(128 * 1024)
                     var read: Int
                     while (input.read(buf).also { read = it } != -1) {
                         output.write(buf, 0, read)
                     }
                 }
             } ?: return null
-            if (tempFile.exists() && tempFile.length() > 0L) tempFile else null
+            if (tempFile.exists() && tempFile.length() > 0L) {
+                runCatching { markerFile.writeText(storedPath, Charsets.UTF_8) }
+                tempFile
+            } else null
         } catch (_: Throwable) {
             tempFile.delete()
+            runCatching { markerFile.delete() }
             null
         }
     }
