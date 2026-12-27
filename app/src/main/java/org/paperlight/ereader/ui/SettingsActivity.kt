@@ -1,4 +1,4 @@
-package org.paperlight.reader.ui
+package org.paperlight.ereader.ui
 
 import android.app.Activity
 import android.content.Intent
@@ -16,12 +16,12 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import org.paperlight.reader.PaperlightApp
-import org.paperlight.reader.R
-import org.paperlight.reader.data.EngineMode
-import org.paperlight.reader.data.LocalBackupManager
-import org.paperlight.reader.data.PageTurnMode
-import org.paperlight.reader.data.ReadingTheme
+import org.paperlight.ereader.PaperlightApp
+import org.paperlight.ereader.R
+import org.paperlight.ereader.data.EngineMode
+import org.paperlight.ereader.data.LocalBackupManager
+import org.paperlight.ereader.data.PageTurnMode
+import org.paperlight.ereader.data.ReadingTheme
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -220,7 +220,7 @@ class SettingsActivity : Activity() {
         val versionName = runCatching {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: "1.3.5"
+        }.getOrNull() ?: "2.0.0"
 
         val aboutCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

@@ -1,4 +1,4 @@
-package org.paperlight.reader.reader
+package org.paperlight.ereader.reader
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -23,7 +23,7 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.LineHeightSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.ReplacementSpan
-import org.paperlight.reader.parsers.HtmlLiteParser
+import org.paperlight.ereader.parsers.HtmlLiteParser
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -31,11 +31,11 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.OverScroller
-import org.paperlight.reader.PaperlightApp
-import org.paperlight.reader.data.BundledFonts
-import org.paperlight.reader.data.FontFamilyOption
-import org.paperlight.reader.data.PageTurnMode
-import org.paperlight.reader.data.PrefsManager
+import org.paperlight.ereader.PaperlightApp
+import org.paperlight.ereader.data.BundledFonts
+import org.paperlight.ereader.data.FontFamilyOption
+import org.paperlight.ereader.data.PageTurnMode
+import org.paperlight.ereader.data.PrefsManager
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
@@ -235,7 +235,7 @@ class ReaderEngineView(
         val lineEnd = lay.getLineEnd(line)
         val spans = spanned.getSpans(
             lineStart, lineEnd,
-            org.paperlight.reader.parsers.HtmlLiteParser.ScaledBitmapSpan::class.java
+            org.paperlight.ereader.parsers.HtmlLiteParser.ScaledBitmapSpan::class.java
         )
         return spans.firstOrNull()?.imageKey
     }

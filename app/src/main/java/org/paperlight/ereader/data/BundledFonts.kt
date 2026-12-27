@@ -1,4 +1,4 @@
-package org.paperlight.reader.data
+package org.paperlight.ereader.data
 
 import android.content.Context
 import android.graphics.Typeface

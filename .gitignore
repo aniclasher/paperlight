@@ -9,5 +9,11 @@ keystore.properties
 .DS_Store
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
 *.apkm
 *.apk

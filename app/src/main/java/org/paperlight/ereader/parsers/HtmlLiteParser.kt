@@ -1,4 +1,4 @@
-package org.paperlight.reader.parsers
+package org.paperlight.ereader.parsers
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -21,7 +21,7 @@ import android.text.style.SubscriptSpan
 import android.text.style.SuperscriptSpan
 import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
-import org.paperlight.reader.data.CoverCache
+import org.paperlight.ereader.data.CoverCache
 
 /**
  * Clean-room Modern Rich HTML/XHTML -> Spanned converter.

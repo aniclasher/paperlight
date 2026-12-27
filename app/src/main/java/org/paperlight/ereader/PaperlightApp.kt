@@ -1,9 +1,9 @@
-package org.paperlight.reader
+package org.paperlight.ereader
 
 import android.app.Application
-import org.paperlight.reader.data.BookDatabase
-import org.paperlight.reader.data.CoverCache
-import org.paperlight.reader.data.PrefsManager
+import org.paperlight.ereader.data.BookDatabase
+import org.paperlight.ereader.data.CoverCache
+import org.paperlight.ereader.data.PrefsManager
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 

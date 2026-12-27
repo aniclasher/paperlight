@@ -1,4 +1,4 @@
-package org.paperlight.reader.ui
+package org.paperlight.ereader.ui
 
 import android.app.Activity
 import android.content.Context
@@ -16,7 +16,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.ImageView
-import org.paperlight.reader.data.ReadingTheme
+import org.paperlight.ereader.data.ReadingTheme
 
 object UiUtils {
 

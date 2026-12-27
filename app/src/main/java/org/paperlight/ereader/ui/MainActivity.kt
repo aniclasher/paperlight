@@ -1,4 +1,4 @@
-package org.paperlight.reader.ui
+package org.paperlight.ereader.ui
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -28,16 +28,16 @@ import android.widget.Spinner
 import android.widget.ArrayAdapter
 import android.widget.TextView
 import android.widget.Toast
-import org.paperlight.reader.PaperlightApp
-import org.paperlight.reader.R
-import org.paperlight.reader.data.Book
-import org.paperlight.reader.data.BookFormat
-import org.paperlight.reader.data.BookImporter
-import org.paperlight.reader.data.HistoryEntry
-import org.paperlight.reader.data.ImportFilter
-import org.paperlight.reader.data.Library
-import org.paperlight.reader.data.ReadingTheme
-import org.paperlight.reader.data.SortOrder
+import org.paperlight.ereader.PaperlightApp
+import org.paperlight.ereader.R
+import org.paperlight.ereader.data.Book
+import org.paperlight.ereader.data.BookFormat
+import org.paperlight.ereader.data.BookImporter
+import org.paperlight.ereader.data.HistoryEntry
+import org.paperlight.ereader.data.ImportFilter
+import org.paperlight.ereader.data.Library
+import org.paperlight.ereader.data.ReadingTheme
+import org.paperlight.ereader.data.SortOrder
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -419,7 +419,7 @@ class MainActivity : Activity() {
         label: String,
         iconRes: Int,
         selected: Boolean,
-        theme: org.paperlight.reader.data.ReadingTheme,
+        theme: org.paperlight.ereader.data.ReadingTheme,
         onClick: () -> Unit
     ): LinearLayout {
         val tint = if (selected) theme.accent else theme.muted
@@ -564,7 +564,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderLibraryTab(theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun renderLibraryTab(theme: org.paperlight.ereader.data.ReadingTheme) {
         val libId = app.prefs.activeLibraryId
         val activeLib = app.db.getLibrary(libId)
         val books = app.db.getAllBooks(app.prefs.sortOrder, currentQuery, libraryId = libId)
@@ -635,7 +635,7 @@ class MainActivity : Activity() {
         if (app.prefs.libraryGridView) renderGrid(books, theme) else renderList(books, theme)
     }
 
-    private fun renderFavoritesTab(theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun renderFavoritesTab(theme: org.paperlight.ereader.data.ReadingTheme) {
         val favs = app.db.getAllBooks(app.prefs.sortOrder, currentQuery, libraryId = null, favoritesOnly = true)
         contentContainer.addView(TextView(this).apply {
             text = "FAVORITES (${favs.size})"
@@ -657,7 +657,7 @@ class MainActivity : Activity() {
         if (app.prefs.libraryGridView) renderGrid(favs, theme) else renderList(favs, theme)
     }
 
-    private fun renderHistoryTab(theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun renderHistoryTab(theme: org.paperlight.ereader.data.ReadingTheme) {
         val entries = app.db.getHistory(currentQuery)
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -730,7 +730,7 @@ class MainActivity : Activity() {
     private fun buildHistoryRow(
         entry: HistoryEntry,
         shortTime: Boolean,
-        theme: org.paperlight.reader.data.ReadingTheme
+        theme: org.paperlight.ereader.data.ReadingTheme
     ): View {
         val book = entry.book
         val row = LinearLayout(this).apply {
@@ -793,7 +793,7 @@ class MainActivity : Activity() {
         return row
     }
 
-    private fun renderEmptyLibraryState(lib: Library?, theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun renderEmptyLibraryState(lib: Library?, theme: org.paperlight.ereader.data.ReadingTheme) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -866,7 +866,7 @@ class MainActivity : Activity() {
         contentContainer.addView(box)
     }
 
-    private fun renderSimpleEmptyCard(iconRes: Int, title: String, subtitle: String, theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun renderSimpleEmptyCard(iconRes: Int, title: String, subtitle: String, theme: org.paperlight.ereader.data.ReadingTheme) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -899,7 +899,7 @@ class MainActivity : Activity() {
         contentContainer.addView(box)
     }
 
-    private fun addMutedMessage(msg: String, theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun addMutedMessage(msg: String, theme: org.paperlight.ereader.data.ReadingTheme) {
         contentContainer.addView(TextView(this).apply {
             text = msg
             setTextColor(theme.muted)
@@ -908,7 +908,7 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun populateContinuePill(book: Book, theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun populateContinuePill(book: Book, theme: org.paperlight.ereader.data.ReadingTheme) {
         continueFab.removeAllViews()
         continueFab.setOnClickListener { openBook(book) }
         continueFab.setOnLongClickListener { showBookMenu(book); true }
@@ -942,7 +942,7 @@ class MainActivity : Activity() {
         continueFab.addView(info)
     }
 
-    private fun buildHeroCard(book: Book, theme: org.paperlight.reader.data.ReadingTheme): View {
+    private fun buildHeroCard(book: Book, theme: org.paperlight.ereader.data.ReadingTheme): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1021,7 +1021,7 @@ class MainActivity : Activity() {
         return if (resources.configuration.smallestScreenWidthDp >= 600) 4 else 3
     }
 
-    private fun renderGrid(books: List<Book>, theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun renderGrid(books: List<Book>, theme: org.paperlight.ereader.data.ReadingTheme) {
         val cols = resolveGridColumns()
         val densityMode = app.prefs.cardDensity
         val isCompact = densityMode == 0
@@ -1158,7 +1158,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderList(books: List<Book>, theme: org.paperlight.reader.data.ReadingTheme) {
+    private fun renderList(books: List<Book>, theme: org.paperlight.ereader.data.ReadingTheme) {
         for (book in books) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1969,7 +1969,7 @@ class MainActivity : Activity() {
         items.add("Remove from Library")
         actions.add {
             val theme = app.prefs.effectiveTheme(this)
-            val isPrivateCopy = org.paperlight.reader.data.BookSource.isAppPrivateCopy(this, book.filePath)
+            val isPrivateCopy = org.paperlight.ereader.data.BookSource.isAppPrivateCopy(this, book.filePath)
             val wrap = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(UiUtils.dp(this@MainActivity, 20f), UiUtils.dp(this@MainActivity, 10f), UiUtils.dp(this@MainActivity, 20f), 0)
@@ -2174,8 +2174,8 @@ class MainActivity : Activity() {
         if (book.format == BookFormat.EPUB) {
             app.ioExecutor.execute {
                 try {
-                    val f = org.paperlight.reader.data.BookSource.openAsReadableFile(this, book.filePath, book.format) ?: return@execute
-                    val p = org.paperlight.reader.parsers.ParserFactory.create(book.format, f)
+                    val f = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, book.filePath, book.format) ?: return@execute
+                    val p = org.paperlight.ereader.parsers.ParserFactory.create(book.format, f)
                     try {
                         p.open()
                         val meta = p.readMetadata()
@@ -2393,7 +2393,7 @@ class MainActivity : Activity() {
 
     private fun deleteBookFile(storedPath: String): Boolean {
         return try {
-            if (org.paperlight.reader.data.BookSource.isContentUri(storedPath)) {
+            if (org.paperlight.ereader.data.BookSource.isContentUri(storedPath)) {
                 val uri = Uri.parse(storedPath)
                 android.provider.DocumentsContract.deleteDocument(contentResolver, uri)
             } else {

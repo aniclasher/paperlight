@@ -1,4 +1,4 @@
-package org.paperlight.reader.data
+package org.paperlight.ereader.data
 
 import android.app.ActivityManager
 import android.content.Context

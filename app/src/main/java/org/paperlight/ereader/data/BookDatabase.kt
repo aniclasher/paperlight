@@ -1,4 +1,4 @@
-package org.paperlight.reader.data
+package org.paperlight.ereader.data
 
 import android.content.ContentValues
 import android.content.Context

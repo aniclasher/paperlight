@@ -1,4 +1,4 @@
-package org.paperlight.reader.data
+package org.paperlight.ereader.data
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -8,7 +8,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import org.paperlight.reader.parsers.ParserFactory
+import org.paperlight.ereader.parsers.ParserFactory
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest

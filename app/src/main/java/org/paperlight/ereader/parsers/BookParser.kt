@@ -1,9 +1,9 @@
-package org.paperlight.reader.parsers
+package org.paperlight.ereader.parsers
 
-import org.paperlight.reader.data.BookFontReport
-import org.paperlight.reader.data.BookImageItem
-import org.paperlight.reader.data.SearchHit
-import org.paperlight.reader.data.TocItem
+import org.paperlight.ereader.data.BookFontReport
+import org.paperlight.ereader.data.BookImageItem
+import org.paperlight.ereader.data.SearchHit
+import org.paperlight.ereader.data.TocItem
 import java.io.Closeable
 
 data class ChapterData(

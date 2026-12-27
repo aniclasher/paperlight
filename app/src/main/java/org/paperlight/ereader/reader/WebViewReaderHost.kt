@@ -1,11 +1,11 @@
-package org.paperlight.reader.reader
+package org.paperlight.ereader.reader
 
 import android.annotation.SuppressLint
 import android.content.Context
 import android.view.MotionEvent
 import android.webkit.WebSettings
 import android.webkit.WebView
-import org.paperlight.reader.data.PrefsManager
+import org.paperlight.ereader.data.PrefsManager
 
 /**
  * Optional legacy WebView fallback — NEVER instantiated unless the user explicitly selects
@@ -76,13 +76,13 @@ class WebViewReaderHost(
         val fg = String.format("#%06X", 0xFFFFFF and theme.text)
         val accent = String.format("#%06X", 0xFFFFFF and theme.accent)
         val font = when (prefs.fontFamily) {
-            org.paperlight.reader.data.FontFamilyOption.SANS -> "sans-serif"
-            org.paperlight.reader.data.FontFamilyOption.CONDENSED -> "'Roboto Condensed', 'Arial Narrow', sans-serif"
-            org.paperlight.reader.data.FontFamilyOption.MONO -> "monospace"
-            org.paperlight.reader.data.FontFamilyOption.GARAMOND -> "'EB Garamond', Garamond, Georgia, serif"
-            org.paperlight.reader.data.FontFamilyOption.BASKERVILLE -> "'Libre Baskerville', Baskerville, Georgia, serif"
-            org.paperlight.reader.data.FontFamilyOption.LORA -> "Lora, Georgia, serif"
-            org.paperlight.reader.data.FontFamilyOption.CRIMSON -> "'Crimson Pro', 'Minion Pro', Palatino, serif"
+            org.paperlight.ereader.data.FontFamilyOption.SANS -> "sans-serif"
+            org.paperlight.ereader.data.FontFamilyOption.CONDENSED -> "'Roboto Condensed', 'Arial Narrow', sans-serif"
+            org.paperlight.ereader.data.FontFamilyOption.MONO -> "monospace"
+            org.paperlight.ereader.data.FontFamilyOption.GARAMOND -> "'EB Garamond', Garamond, Georgia, serif"
+            org.paperlight.ereader.data.FontFamilyOption.BASKERVILLE -> "'Libre Baskerville', Baskerville, Georgia, serif"
+            org.paperlight.ereader.data.FontFamilyOption.LORA -> "Lora, Georgia, serif"
+            org.paperlight.ereader.data.FontFamilyOption.CRIMSON -> "'Crimson Pro', 'Minion Pro', Palatino, serif"
             else -> "serif"
         }
         val weight = if (prefs.boldText) "600" else "400"

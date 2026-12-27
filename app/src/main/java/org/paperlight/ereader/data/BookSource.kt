@@ -1,4 +1,4 @@
-package org.paperlight.reader.data
+package org.paperlight.ereader.data
 
 import android.content.Context
 import android.net.Uri
@@ -71,7 +71,7 @@ object BookSource {
         if (uri.authority == "com.android.externalstorage.documents") {
             val docId = try {
                 when {
-                    DocumentsContract.isDocumentUri(org.paperlight.reader.PaperlightApp.instance, uri) ->
+                    DocumentsContract.isDocumentUri(org.paperlight.ereader.PaperlightApp.instance, uri) ->
                         DocumentsContract.getDocumentId(uri)
                     uri.lastPathSegment != null -> uri.lastPathSegment
                     else -> null

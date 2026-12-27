@@ -1,6 +1,6 @@
-package org.paperlight.reader.parsers
+package org.paperlight.ereader.parsers
 
-import org.paperlight.reader.data.BookFormat
+import org.paperlight.ereader.data.BookFormat
 import java.io.File
 
 object ParserFactory {

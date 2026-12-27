@@ -1,4 +1,4 @@
-package org.paperlight.reader.reader
+package org.paperlight.ereader.reader
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -12,9 +12,9 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import org.paperlight.reader.data.CoverCache
-import org.paperlight.reader.data.PageTurnMode
-import org.paperlight.reader.data.PrefsManager
+import org.paperlight.ereader.data.CoverCache
+import org.paperlight.ereader.data.PageTurnMode
+import org.paperlight.ereader.data.PrefsManager
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean

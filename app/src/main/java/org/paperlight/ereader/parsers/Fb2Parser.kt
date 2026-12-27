@@ -1,8 +1,8 @@
-package org.paperlight.reader.parsers
+package org.paperlight.ereader.parsers
 
 import android.util.Base64
-import org.paperlight.reader.data.SearchHit
-import org.paperlight.reader.data.TocItem
+import org.paperlight.ereader.data.SearchHit
+import org.paperlight.ereader.data.TocItem
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File

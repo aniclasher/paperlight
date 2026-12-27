@@ -1,7 +1,7 @@
-package org.paperlight.reader.parsers
+package org.paperlight.ereader.parsers
 
-import org.paperlight.reader.data.SearchHit
-import org.paperlight.reader.data.TocItem
+import org.paperlight.ereader.data.SearchHit
+import org.paperlight.ereader.data.TocItem
 import java.io.File
 
 /**

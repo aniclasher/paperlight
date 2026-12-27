@@ -1,4 +1,4 @@
-package org.paperlight.reader.ui
+package org.paperlight.ereader.ui
 
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -24,11 +24,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.paperlight.reader.PaperlightApp
-import org.paperlight.reader.R
-import org.paperlight.reader.data.BookFormat
-import org.paperlight.reader.data.BookImageItem
-import org.paperlight.reader.data.CoverCache
+import org.paperlight.ereader.PaperlightApp
+import org.paperlight.ereader.R
+import org.paperlight.ereader.data.BookFormat
+import org.paperlight.ereader.data.BookImageItem
+import org.paperlight.ereader.data.CoverCache
 import java.io.File
 import java.util.zip.ZipFile
 import kotlin.math.abs
@@ -175,7 +175,7 @@ class ImageGalleryActivity : Activity() {
 
     private fun loadImageListAsync(filePath: String, fmt: BookFormat, startKey: String?, startGrid: Boolean) {
         app.ioExecutor.execute {
-            val file = org.paperlight.reader.data.BookSource.openAsReadableFile(this, filePath, fmt)
+            val file = org.paperlight.ereader.data.BookSource.openAsReadableFile(this, filePath, fmt)
             resolvedFile = file
             val found = ArrayList<BookImageItem>()
             if (file != null && file.exists() && (fmt == BookFormat.EPUB || fmt == BookFormat.CBZ)) {

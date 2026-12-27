@@ -1,4 +1,4 @@
-package org.paperlight.reader.ui
+package org.paperlight.ereader.ui
 
 import android.app.Activity
 import android.content.Intent
@@ -32,24 +32,24 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import org.paperlight.reader.PaperlightApp
-import org.paperlight.reader.R
-import org.paperlight.reader.data.Book
-import org.paperlight.reader.data.BookFormat
-import org.paperlight.reader.data.BookSource
-import org.paperlight.reader.data.Bookmark
-import org.paperlight.reader.data.BundledFonts
-import org.paperlight.reader.data.EngineMode
-import org.paperlight.reader.data.FontFamilyOption
-import org.paperlight.reader.data.ReadingTheme
-import org.paperlight.reader.parsers.BookParser
-import org.paperlight.reader.parsers.ChapterData
-import org.paperlight.reader.parsers.HtmlLiteParser
-import org.paperlight.reader.parsers.ParserFactory
-import org.paperlight.reader.reader.CbzReaderView
-import org.paperlight.reader.reader.PdfReaderView
-import org.paperlight.reader.reader.ReaderEngineView
-import org.paperlight.reader.reader.WebViewReaderHost
+import org.paperlight.ereader.PaperlightApp
+import org.paperlight.ereader.R
+import org.paperlight.ereader.data.Book
+import org.paperlight.ereader.data.BookFormat
+import org.paperlight.ereader.data.BookSource
+import org.paperlight.ereader.data.Bookmark
+import org.paperlight.ereader.data.BundledFonts
+import org.paperlight.ereader.data.EngineMode
+import org.paperlight.ereader.data.FontFamilyOption
+import org.paperlight.ereader.data.ReadingTheme
+import org.paperlight.ereader.parsers.BookParser
+import org.paperlight.ereader.parsers.ChapterData
+import org.paperlight.ereader.parsers.HtmlLiteParser
+import org.paperlight.ereader.parsers.ParserFactory
+import org.paperlight.ereader.reader.CbzReaderView
+import org.paperlight.ereader.reader.PdfReaderView
+import org.paperlight.ereader.reader.ReaderEngineView
+import org.paperlight.ereader.reader.WebViewReaderHost
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -1321,7 +1321,7 @@ class ReaderActivity : Activity() {
             toc
         } else {
             (0 until totalChapters).map { idx ->
-                org.paperlight.reader.data.TocItem(title = p.chapterTitle(idx), chapterIndex = idx, level = 0)
+                org.paperlight.ereader.data.TocItem(title = p.chapterTitle(idx), chapterIndex = idx, level = 0)
             }
         }
 
@@ -1381,7 +1381,7 @@ class ReaderActivity : Activity() {
             dividerHeight = 0
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight)
         }
-        val adapter = object : ArrayAdapter<org.paperlight.reader.data.TocItem>(this, 0, displayItems) {
+        val adapter = object : ArrayAdapter<org.paperlight.ereader.data.TocItem>(this, 0, displayItems) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val tv = (convertView as? TextView) ?: TextView(this@ReaderActivity).apply {
                     textSize = 14f
@@ -1459,7 +1459,7 @@ class ReaderActivity : Activity() {
         dialog.show()
     }
 
-    private fun showJumpToChapterDialog(displayItems: List<org.paperlight.reader.data.TocItem>, activeTocPos: Int) {
+    private fun showJumpToChapterDialog(displayItems: List<org.paperlight.ereader.data.TocItem>, activeTocPos: Int) {
         val totalEntries = displayItems.size.coerceAtLeast(1)
         val theme = app.prefs.effectiveTheme(this)
         val et = EditText(this).apply {

@@ -1,11 +1,11 @@
-package org.paperlight.reader.parsers
+package org.paperlight.ereader.parsers
 
-import org.paperlight.reader.data.BookFontInfo
-import org.paperlight.reader.data.BookFontReport
-import org.paperlight.reader.data.BookImageItem
-import org.paperlight.reader.data.BundledFonts
-import org.paperlight.reader.data.SearchHit
-import org.paperlight.reader.data.TocItem
+import org.paperlight.ereader.data.BookFontInfo
+import org.paperlight.ereader.data.BookFontReport
+import org.paperlight.ereader.data.BookImageItem
+import org.paperlight.ereader.data.BundledFonts
+import org.paperlight.ereader.data.SearchHit
+import org.paperlight.ereader.data.TocItem
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File

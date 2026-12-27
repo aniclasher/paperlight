@@ -17,15 +17,15 @@ val releaseStorePath: String? =
         ?: System.getenv("PAPERLIGHT_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 
 android {
-    namespace = "org.paperlight.reader"
+    namespace = "org.paperlight.ereader"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "org.paperlight.reader"
+        applicationId = "org.paperlight.ereader"
         minSdk = 21
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.3.5"
+        versionCode = 15
+        versionName = "2.0.0"
     }
 
     signingConfigs {
@@ -70,6 +70,7 @@ android {
             signingConfig = if (relCfg.storeFile != null && relCfg.storeFile!!.exists()) {
                 relCfg
             } else {
+                logger.warn("WARNING: Release keystore not found; falling back to debug signing config.")
                 signingConfigs.getByName("debug")
             }
         }
