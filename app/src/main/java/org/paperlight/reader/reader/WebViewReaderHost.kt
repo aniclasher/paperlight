@@ -9,8 +9,8 @@ import org.paperlight.reader.data.PrefsManager
 
 /**
  * Optional legacy WebView fallback — NEVER instantiated unless the user explicitly selects
- * EngineMode.WEBVIEW in Settings. Keeps 2 GB RAM devices 100% free of Chromium memory overhead
- * under normal Classic/Rich reading.
+ * EngineMode.WEBVIEW in Settings. Keeps low-RAM devices free of Chromium memory overhead
+ * under normal Modern Rich reading.
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 class WebViewReaderHost(

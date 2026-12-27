@@ -1,6 +1,18 @@
 # Changelog
 
-All notable changes to Paperlight are documented in this file.
+All notable changes to Paperlight eReader are documented in this file.
+
+## [Unreleased]
+
+### Changed
+- **Renamed project & repository to Paperlight eReader (`paperlight-ereader`):** Updated documentation, **About** card, sample welcome guide, backup validation messages, and `LICENSE` copyright notice. Kept the Android launcher/header label as **Paperlight** and `applicationId` as `org.paperlight.reader` so upgrades keep existing user data.
+- **Updated README to match v1.3.5:** Refreshed the version badge, **What's New**, release APK size (~400 KB including bundled fonts), Low RAM Mode naming/default, bundled font highlights, and keystore example.
+
+### Fixed
+- **Dynamic backup `appVersion`:** Replaced the hardcoded `"1.3.2"` in `LocalBackupManager` JSON exports with the app's actual `versionName` (while continuing to accept older `"Paperlight"` backup files on restore).
+- **Sample welcome guide & code comments:** Removed stale references to the removed *Classic Fast* engine and corrected the **History** tab toggle location (`Settings -> Library & Layout`).
+
+---
 
 ## [v1.3.5] — 2026-12-27
 

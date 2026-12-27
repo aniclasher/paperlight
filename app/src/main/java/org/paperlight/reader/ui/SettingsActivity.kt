@@ -233,13 +233,13 @@ class SettingsActivity : Activity() {
             )
         }
         aboutCard.addView(TextView(this).apply {
-            text = "Paperlight v$versionName · Open Source (MIT)"
+            text = "Paperlight eReader v$versionName · Open Source (MIT)"
             textSize = 14f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(theme.text)
         })
         aboutCard.addView(TextView(this).apply {
-            text = "Built with zero third-party SDKs, zero ads, zero analytics, and zero INTERNET permission. Optional storage access is only requested for Scan Whole Device."
+            text = "Zero third-party runtime dependencies, zero ads, zero analytics, and zero INTERNET permission. Bundles 4 SIL OFL 1.1 serif fonts. Optional storage access is only requested for Scan Whole Device."
             textSize = 12f
             setLineSpacing(0f, 1.35f)
             setTextColor(theme.muted)

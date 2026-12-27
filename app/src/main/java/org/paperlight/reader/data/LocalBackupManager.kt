@@ -9,7 +9,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 
 /**
- * Zero-dependency offline JSON backup & restore for Paperlight.
+ * Zero-dependency offline JSON backup & restore for Paperlight eReader.
  * Captures libraries, books, reading progress, favorites, bookmarks,
  * reading history, and all UI/reader preferences into a single portable .json file.
  */
@@ -46,10 +46,15 @@ object LocalBackupManager {
         val bookmarks = db.getAllBookmarks()
         val history = db.getHistory("")
 
+        val appVersion = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "unknown"
+
         val root = JSONObject().apply {
             put("app", "Paperlight")
             put("schemaVersion", BACKUP_SCHEMA_VERSION)
-            put("appVersion", "1.3.2")
+            put("appVersion", appVersion)
             put("exportedAt", System.currentTimeMillis())
             put("preferences", prefs.exportToJson())
         }
@@ -144,8 +149,11 @@ object LocalBackupManager {
         }
         val root = JSONObject(rawJson)
         val appTag = root.optString("app", "")
-        if (appTag.isNotEmpty() && !appTag.equals("Paperlight", ignoreCase = true)) {
-            throw IllegalArgumentException("This JSON file does not appear to be a Paperlight backup.")
+        if (appTag.isNotEmpty() &&
+            !appTag.equals("Paperlight", ignoreCase = true) &&
+            !appTag.equals("Paperlight eReader", ignoreCase = true)
+        ) {
+            throw IllegalArgumentException("This JSON file does not appear to be a Paperlight eReader backup.")
         }
 
         // 1. Restore libraries (merge by case-insensitive name)

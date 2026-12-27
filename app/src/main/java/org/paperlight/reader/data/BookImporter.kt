@@ -443,22 +443,22 @@ object BookImporter {
         val booksDir = File(context.filesDir, "books").apply { mkdirs() }
         val file = File(booksDir, "paperlight_welcome.md")
         val content = """
-# Welcome to Paperlight
+# Welcome to Paperlight eReader
 
-*A clean-room, ultra-lightweight open-source ebook reader built for speed and 2 GB RAM devices.*
+*An ultra-lightweight, open-source offline ebook reader built for speed and low memory usage.*
 
 ---
 
 ## Why This Reader Feels Instant
 
-Many modern Android readers bundle a full **Chromium WebView**, heavy image pipelines, cloud SDKs, analytics, and ad frameworks. On phones with **2 GB of RAM**, spawning those runtimes immediately consumes 120–250 MB of memory and triggers constant garbage-collection pauses.
+Many modern Android readers bundle a full **Chromium WebView**, heavy image pipelines, cloud SDKs, analytics, and ad frameworks. On phones with limited RAM, spawning those runtimes immediately consumes 120–250 MB of memory and triggers constant garbage-collection pauses.
 
-Paperlight takes a completely different path:
+Paperlight eReader takes a completely different path:
 
 - **Zero WebView by default** — text renders directly onto a native Android `Canvas` using sliced `StaticLayout` objects.
 - **Lazy per-chapter loading** — only the active chapter is parsed into memory, even for massive books.
 - **Zero ads, zero trackers, zero Google Play Services** — the `INTERNET` permission is not even requested.
-- **Dual text engines** — switch live between **Classic Fast**, **Modern Rich**, and optional **Browser WebView** in Settings or the reader typography sheet.
+- **Two text engines** — use **Modern Rich** (default native Canvas engine) or switch to optional **Browser WebView (Fallback)** in Settings or the reader typography sheet.
 
 > "Simplicity is about subtracting the obvious and adding the meaningful." — John Maeda
 
@@ -478,7 +478,7 @@ Drag vertically along the **left edge** of the page to quickly dim or brighten t
 - Tap **+ New** in the library chip row to create separate libraries (e.g. *Sci-Fi*, *Study*, *Manga*).
 - Choose **Import Folder** from the **+ Add** button to scan an entire folder and its subfolders recursively.
 - Long-press any library chip to **Rescan Folder**, **Rename**, or **Delete**.
-- Toggle the **History** tab on or off anytime inside **Settings -> Reading & Controls**.
+- Toggle the **History** tab on or off anytime inside **Settings -> Library & Layout**.
 
 ---
 
@@ -488,8 +488,8 @@ Happy reading. Import any `.epub`, `.txt`, `.md`, `.fb2`, `.pdf`, or `.cbz` file
 
         val book = Book(
             libraryId = libraryId,
-            title = "Welcome to Paperlight",
-            author = "Paperlight Guide",
+            title = "Welcome to Paperlight eReader",
+            author = "Paperlight eReader Guide",
             format = BookFormat.MD,
             filePath = file.absolutePath,
             fileSizeBytes = file.length(),
