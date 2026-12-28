@@ -1,15 +1,15 @@
 # Paperlight eReader
 
-> **v2.2.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
+> **v2.3.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
 Paperlight eReader (installed on device as **Paperlight**, package `org.paperlight.ereader`) is an offline-first ebook reader built for **instant loading**, **smooth page turns**, **low memory usage**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
 
-## What's New in v2.2.0
+## What's New in v2.3.0
 
-- **Much faster large-chapter EPUB loading:** Eliminated O(N²) TOC-to-spine matching, replaced XML sanitization regexes with a linear zero-allocation fast path, cached `XmlPullParserFactory`, pre-sized ZIP reads, and unblocked first-chapter rendering from background font inspection.
-- **Fault-tolerant EPUB/CBZ ZIP handling:** Added a pure-NIO `LenientZipArchive` fallback (with ZIP64 support) for duplicate Central Directory entries and automatic detection of nested wrapper folders containing `META-INF/container.xml`.
-- **Zero-copy large `content://` EPUB & CBZ support:** Imports and reads multi-hundred-megabyte EPUB/CBZ files directly from seekable `ParcelFileDescriptor`s with zero bytes copied into cache.
-- **Automatic cover & metadata repair:** Automatically backfills missing covers, titles, authors, and chapter counts for EPUBs imported on earlier versions without losing progress or bookmarks.
+- **Text selection, copying & highlights:** Long-press to select text in **Modern Rich** or **Browser WebView (Fallback)** with a theme-matched floating action bar (**Copy**, **Define**, **Find**, and 5 highlight colors: Yellow, Green, Blue, Pink, Orange). Tap any highlight to recolor, add a note, copy, define, or delete.
+- **Tabbed Contents / Highlights / Bookmarks:** Jump directly to saved highlights and bookmarks across chapters from inside the Contents dialog.
+- **Offline-first dictionary lookup:** Look up selected words via installed system dictionaries (`ACTION_DEFINE`, ColorDict, `ACTION_PROCESS_TEXT`), **Find in Book**, **Copy**, or explicit user-tapped **Wiktionary** / **Web Search** — still with **zero `INTERNET` permission**.
+- **Backup v2 & safe optimizations:** Highlights are included in local JSON backups (backward-compatible with v1), alongside reduced-allocation parser/search loops, `RGB_565` cover JPEG decoding, and explicit R8 `@JavascriptInterface` keep rules.
 
 See [CHANGELOG.md](CHANGELOG.md) for `v2.0.0+` changes, and [CHANGELOG_v1.md](CHANGELOG_v1.md) for archived `v1.0.0` – `v1.3.5` release notes.
 

@@ -30,7 +30,7 @@ class Fb2Parser(private val file: File) : BookParser {
         get() = totalChars
 
     override fun open() {
-        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+        val factory = XML_PARSER_FACTORY.get()!!
         val p = factory.newPullParser()
         FileInputStream(file).use { fis ->
             p.setInput(fis, null)
@@ -187,15 +187,14 @@ class Fb2Parser(private val file: File) : BookParser {
     }
 
     override fun search(query: String, maxHits: Int): List<SearchHit> {
-        val needle = query.trim().lowercase()
+        val needle = query.trim()
         if (needle.isEmpty()) return emptyList()
         val hits = ArrayList<SearchHit>()
         chapters.forEachIndexed { idx, (t, html) ->
             val plain = HtmlLiteParser.stripToPlainText(html)
-            val lower = plain.lowercase()
             var from = 0
             while (hits.size < maxHits) {
-                val f = lower.indexOf(needle, from)
+                val f = plain.indexOf(needle, from, ignoreCase = true)
                 if (f < 0) break
                 val st = (f - 32).coerceAtLeast(0)
                 val en = (f + needle.length + 48).coerceAtMost(plain.length)
@@ -209,5 +208,12 @@ class Fb2Parser(private val file: File) : BookParser {
     override fun close() {
         chapters.clear()
         coverBytes = null
+    }
+
+    companion object {
+        private val XML_PARSER_FACTORY = object : ThreadLocal<XmlPullParserFactory>() {
+            override fun initialValue(): XmlPullParserFactory =
+                XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+        }
     }
 }

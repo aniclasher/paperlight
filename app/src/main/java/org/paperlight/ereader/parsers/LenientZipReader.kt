@@ -265,7 +265,7 @@ class LenientZipArchive private constructor(
             var directPos = 0
             var baos: ByteArrayOutputStream? = null
             var totalOut = 0L
-            val scratch = if (useDirect) ByteArray(16 * 1024) else ByteArray(32 * 1024)
+            var scratch: ByteArray? = null
 
             var pos = dataOffset
             var remaining = compSize
@@ -298,7 +298,8 @@ class LenientZipArchive private constructor(
                         break
                     }
                 } else {
-                    val produced = inflater.inflate(scratch, 0, scratch.size)
+                    val buf = scratch ?: ByteArray(if (useDirect) 16 * 1024 else 32 * 1024).also { scratch = it }
+                    val produced = inflater.inflate(buf, 0, buf.size)
                     if (produced > 0) {
                         totalOut += produced
                         if (totalOut > maxBytes) return null
@@ -308,7 +309,7 @@ class LenientZipArchive private constructor(
                             if (directOut != null && directPos > 0) it.write(directOut, 0, directPos)
                             baos = it
                         }
-                        outStream.write(scratch, 0, produced)
+                        outStream.write(buf, 0, produced)
                     } else if (inflater.needsDictionary()) {
                         return null
                     } else if (inputDone && inflater.remaining == 0) {

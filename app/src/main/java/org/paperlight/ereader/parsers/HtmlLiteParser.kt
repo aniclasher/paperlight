@@ -185,7 +185,13 @@ object HtmlLiteParser {
             val innerStart = if (isClose) 1 else 0
             val innerEnd = if (isSelfClose && tagBody.length > innerStart) tagBody.length - 1 else tagBody.length
             val inner = tagBody.substring(innerStart, innerEnd).trim()
-            val spaceIdx = inner.indexOfFirst { it.isWhitespace() }
+            var spaceIdx = -1
+            for (k in 0 until inner.length) {
+                if (inner[k].isWhitespace()) {
+                    spaceIdx = k
+                    break
+                }
+            }
             val tag = (if (spaceIdx >= 0) inner.substring(0, spaceIdx) else inner).lowercase()
             val attrs = if (spaceIdx >= 0 && !isClose) inner.substring(spaceIdx + 1) else ""
 
@@ -434,8 +440,12 @@ object HtmlLiteParser {
             }
         }
 
-        while (ssb.isNotEmpty() && (ssb[ssb.length - 1] == '\n' || ssb[ssb.length - 1] == ' ')) {
-            ssb.delete(ssb.length - 1, ssb.length)
+        var trimEnd = ssb.length
+        while (trimEnd > 0 && (ssb[trimEnd - 1] == '\n' || ssb[trimEnd - 1] == ' ')) {
+            trimEnd--
+        }
+        if (trimEnd < ssb.length) {
+            ssb.delete(trimEnd, ssb.length)
         }
         return ssb
     }
@@ -446,8 +456,25 @@ object HtmlLiteParser {
         val end = findBodyEnd(rawHtml, i)
         var skip = 0
         var lastSpace = true
-        fun appendNormalized(text: String) {
-            val decoded = decodeEntities(text)
+        fun appendNormalizedRange(rangeStart: Int, rangeEnd: Int) {
+            if (rangeEnd <= rangeStart) return
+            val firstAmp = rawHtml.indexOf('&', rangeStart)
+            if (firstAmp < 0 || firstAmp >= rangeEnd) {
+                for (k in rangeStart until rangeEnd) {
+                    val c = rawHtml[k]
+                    if (c.isWhitespace() || c == '\u00A0') {
+                        if (!lastSpace) {
+                            sb.append(' ')
+                            lastSpace = true
+                        }
+                    } else {
+                        sb.append(c)
+                        lastSpace = false
+                    }
+                }
+                return
+            }
+            val decoded = decodeEntities(rawHtml.substring(rangeStart, rangeEnd))
             for (k in 0 until decoded.length) {
                 val c = decoded[k]
                 if (c.isWhitespace() || c == '\u00A0') {
@@ -464,10 +491,10 @@ object HtmlLiteParser {
         while (i < end) {
             val lt = rawHtml.indexOf('<', i)
             if (lt < 0 || lt >= end) {
-                if (skip == 0) appendNormalized(rawHtml.substring(i, end))
+                if (skip == 0) appendNormalizedRange(i, end)
                 break
             }
-            if (lt > i && skip == 0) appendNormalized(rawHtml.substring(i, lt))
+            if (lt > i && skip == 0) appendNormalizedRange(i, lt)
             val gt = rawHtml.indexOf('>', lt + 1)
             if (gt < 0) break
             val t = rawHtml.substring(lt + 1, gt).trim().lowercase()

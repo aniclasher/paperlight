@@ -10,18 +10,19 @@ import java.io.OutputStreamWriter
 
 /**
  * Zero-dependency offline JSON backup & restore for Paperlight eReader.
- * Captures libraries, books, reading progress, favorites, bookmarks,
+ * Captures libraries, books, reading progress, favorites, bookmarks, highlights,
  * reading history, and all UI/reader preferences into a single portable .json file.
  */
 object LocalBackupManager {
 
-    private const val BACKUP_SCHEMA_VERSION = 1
+    private const val BACKUP_SCHEMA_VERSION = 2
 
     data class BackupStats(
         val librariesCount: Int,
         val booksCount: Int,
         val bookmarksCount: Int,
-        val historyCount: Int
+        val historyCount: Int,
+        val highlightsCount: Int = 0
     )
 
     data class RestoreStats(
@@ -30,7 +31,8 @@ object LocalBackupManager {
         val booksUpdated: Int,
         val bookmarksRestored: Int,
         val historyRestored: Int,
-        val prefsRestored: Boolean
+        val prefsRestored: Boolean,
+        val highlightsRestored: Int = 0
     )
 
     fun exportToUri(
@@ -44,6 +46,7 @@ object LocalBackupManager {
         val books = db.getAllBooks(SortOrder.ADDED, query = "", libraryId = null, favoritesOnly = false)
         val bookById = books.associateBy { it.id }
         val bookmarks = db.getAllBookmarks()
+        val highlights = db.getAllHighlights()
         val history = db.getHistory("")
 
         val appVersion = runCatching {
@@ -108,6 +111,26 @@ object LocalBackupManager {
         }
         root.put("bookmarks", bmArr)
 
+        val hlArr = JSONArray()
+        for (hl in highlights) {
+            val b = bookById[hl.bookId] ?: continue
+            hlArr.put(JSONObject().apply {
+                put("bookFilePath", b.filePath)
+                if (!b.sourceKey.isNullOrEmpty()) put("bookSourceKey", b.sourceKey)
+                put("chapterIndex", hl.chapterIndex)
+                put("quoteText", hl.quoteText)
+                put("prefixContext", hl.prefixContext)
+                put("suffixContext", hl.suffixContext)
+                put("startOffset", hl.startOffset)
+                put("endOffset", hl.endOffset)
+                put("colorKey", HighlightColor.fromKey(hl.colorKey).key)
+                if (!hl.note.isNullOrEmpty()) put("note", hl.note)
+                put("createdAt", hl.createdAt)
+                put("updatedAt", hl.updatedAt)
+            })
+        }
+        root.put("highlights", hlArr)
+
         val histArr = JSONArray()
         for (h in history) {
             histArr.put(JSONObject().apply {
@@ -132,7 +155,8 @@ object LocalBackupManager {
             librariesCount = libraries.size,
             booksCount = books.size,
             bookmarksCount = bmArr.length(),
-            historyCount = histArr.length()
+            historyCount = histArr.length(),
+            highlightsCount = hlArr.length()
         )
     }
 
@@ -288,6 +312,63 @@ object LocalBackupManager {
             }
         }
 
+        // 3b. Restore highlights (backward-compatible: missing key on v1 backups is skipped)
+        var highlightsRestored = 0
+        val hlArr = root.optJSONArray("highlights")
+        if (hlArr != null) {
+            val existingByBook = HashMap<Long, MutableSet<String>>()
+            for (i in 0 until hlArr.length()) {
+                val obj = hlArr.optJSONObject(i) ?: continue
+                val fp = obj.optString("bookFilePath", "")
+                val sk = obj.optString("bookSourceKey", "").ifBlank { null }
+                val bookId = bookIdByKey[fp]
+                    ?: sk?.let { bookIdByKey["sk:$it"] }
+                    ?: db.findBookByPathOrSourceKey(fp, sk)?.id
+                    ?: continue
+
+                val quoteText = obj.optString("quoteText", "")
+                if (quoteText.isBlank()) continue
+                val ch = obj.optInt("chapterIndex", 0).coerceAtLeast(0)
+                val start = obj.optInt("startOffset", 0).coerceAtLeast(0)
+                val end = obj.optInt("endOffset", start).coerceAtLeast(start)
+                val prefixContext = obj.optString("prefixContext", "")
+                val suffixContext = obj.optString("suffixContext", "")
+                val colorKey = HighlightColor.fromKey(obj.optString("colorKey", HighlightColor.YELLOW.key)).key
+                val note = if (obj.has("note") && !obj.isNull("note")) {
+                    obj.optString("note", "").trim().ifEmpty { null }
+                } else {
+                    null
+                }
+                val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                val updatedAt = obj.optLong("updatedAt", createdAt)
+
+                val seen = existingByBook.getOrPut(bookId) {
+                    db.getHighlightsForBook(bookId)
+                        .map { "${it.chapterIndex}:${it.startOffset}:${it.endOffset}:${it.quoteText}" }
+                        .toMutableSet()
+                }
+                val sig = "$ch:$start:$end:$quoteText"
+                if (seen.add(sig)) {
+                    val inserted = db.addHighlight(
+                        BookHighlight(
+                            bookId = bookId,
+                            chapterIndex = ch,
+                            quoteText = quoteText,
+                            prefixContext = prefixContext,
+                            suffixContext = suffixContext,
+                            startOffset = start,
+                            endOffset = end,
+                            colorKey = colorKey,
+                            note = note,
+                            createdAt = createdAt,
+                            updatedAt = updatedAt
+                        )
+                    )
+                    if (inserted > 0L) highlightsRestored++
+                }
+            }
+        }
+
         // 4. Restore reading history
         var historyRestored = 0
         val histArr = root.optJSONArray("history")
@@ -319,7 +400,8 @@ object LocalBackupManager {
             booksUpdated = booksUpdated,
             bookmarksRestored = bookmarksRestored,
             historyRestored = historyRestored,
-            prefsRestored = prefsRestored
+            prefsRestored = prefsRestored,
+            highlightsRestored = highlightsRestored
         )
     }
 }

@@ -59,7 +59,8 @@ class CoverCache(context: Context, private val prefs: PrefsManager) {
 
     fun saveCoverBytes(bookKey: String, bytes: ByteArray): String? {
         return try {
-            val raw = decodeDownsampledBytes(bytes, reqWidth = 360, reqHeight = 540, lowRam = prefs.lowRamMode) ?: return null
+            // Decode as RGB_565 because we immediately encode to opaque JPEG (halves peak RAM, zero visual loss)
+            val raw = decodeDownsampledBytes(bytes, reqWidth = 360, reqHeight = 540, lowRam = true) ?: return null
             val outFile = File(coversDir, "${bookKey}.jpg")
             FileOutputStream(outFile).use { fos ->
                 raw.compress(Bitmap.CompressFormat.JPEG, 82, fos)

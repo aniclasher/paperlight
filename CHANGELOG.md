@@ -6,6 +6,24 @@ For earlier `v1.0.0` – `v1.3.5` builds (under the former `org.paperlight.reade
 
 ---
 
+## [v2.3.0] — 2026-12-28
+
+### Added
+- **Text selection & floating action bar:** Long-press any word in **Modern Rich** or **Browser WebView (Fallback)** to select text with draggable handles and a theme-matched floating pill (**Copy**, **Define**, **Find**, and 5 one-tap highlight colors) that stays clear of handles and never triggers accidental page turns.
+- **Persistent highlights & notes:** Highlight passages in **Yellow**, **Green**, **Blue**, **Pink**, or **Orange** (`DB_VERSION = 4` `highlights` table with `(book_id, chapter_index)` index). Tap any existing highlight to recolor, add/edit a short note, copy, define, or delete. Highlights persist cleanly across font/theme/engine changes and chapter reloads without shifting line spacing or interfering with search highlights.
+- **Tabbed Contents / Highlights / Bookmarks dialog:** Browse all book highlights (color dot, quote snippet, note, chapter label) and bookmarks inside the Contents dialog with one-tap cross-chapter jump and independent row delete.
+- **Offline-first dictionary lookup (`DictionaryDialog`):** Theme-matched bottom sheet for selected words/phrases with **System Dictionary** handler discovery (`ACTION_DEFINE`, ColorDict, `ACTION_PROCESS_TEXT`), **Find in Book**, **Copy Word**, and explicit user-tapped **Wiktionary** / **Web Search** links — keeping Paperlight at **zero `INTERNET` permission** with no background network traffic.
+- **Backup schema v2:** `LocalBackupManager` exports and restores highlights (deduplicated) while staying 100% backward-compatible with v1 backups lacking a `highlights` array.
+
+### Fixed
+- **Highlights & Bookmarks list row taps:** Attached row click listeners directly and disabled focus stealing on row trash buttons so tapping any highlight or bookmark row jumps reliably across chapters.
+- **Release R8 rules:** Added explicit `@JavascriptInterface` ProGuard keep rules for the `WebViewReaderHost` selection/highlight bridge.
+
+### Performance
+- **Zero-risk parser & cover optimizations:** Lazy-allocated overflow buffer in `LenientZipReader.inflateFromChannel()`, reduced tag/entity allocations in `HtmlLiteParser`, single-pass nested container/OPF discovery in `EpubParser`, `ignoreCase` `indexOf` search across `EpubParser`/`TxtParser`/`Fb2Parser`/`MarkdownParser` (plus reused slice buffer in `TxtParser`), `ThreadLocal<XmlPullParserFactory>` in `Fb2Parser`, `RGB_565` JPEG decoding in `CoverCache`, and transactional DB cleanup/cached column indices in `BookDatabase`.
+
+---
+
 ## [v2.2.0] — 2026-12-27
 
 ### Added

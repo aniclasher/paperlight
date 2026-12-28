@@ -98,14 +98,13 @@ class MarkdownParser(private val file: File) : BookParser {
     }
 
     override fun search(query: String, maxHits: Int): List<SearchHit> {
-        val needle = query.trim().lowercase()
+        val needle = query.trim()
         if (needle.isEmpty()) return emptyList()
         val hits = ArrayList<SearchHit>()
         chapters.forEachIndexed { idx, (chTitle, text) ->
-            val lower = text.lowercase()
             var from = 0
             while (hits.size < maxHits) {
-                val found = lower.indexOf(needle, from)
+                val found = text.indexOf(needle, from, ignoreCase = true)
                 if (found < 0) break
                 val st = (found - 32).coerceAtLeast(0)
                 val en = (found + needle.length + 48).coerceAtMost(text.length)

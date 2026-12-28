@@ -237,6 +237,39 @@ data class Bookmark(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+enum class HighlightColor(
+    val key: String,
+    val label: String,
+    val colorHex: String,
+    val darkColorHex: String
+) {
+    YELLOW("yellow", "Yellow", "#FFE066", "#7A6A1F"),
+    GREEN("green", "Green", "#A8E6A3", "#2F6633"),
+    BLUE("blue", "Blue", "#A3D2F5", "#29527A"),
+    PINK("pink", "Pink", "#F7B7C8", "#7A334B"),
+    ORANGE("orange", "Orange", "#FFD09B", "#7A4B1E");
+
+    companion object {
+        fun fromKey(key: String?): HighlightColor =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: YELLOW
+    }
+}
+
+data class BookHighlight(
+    val id: Long = 0L,
+    val bookId: Long,
+    val chapterIndex: Int,
+    val quoteText: String,
+    val prefixContext: String = "",
+    val suffixContext: String = "",
+    val startOffset: Int = 0,
+    val endOffset: Int = 0,
+    val colorKey: String = HighlightColor.YELLOW.key,
+    val note: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 data class TocItem(
     val title: String,
     val chapterIndex: Int,

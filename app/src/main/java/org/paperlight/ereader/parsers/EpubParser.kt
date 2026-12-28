@@ -73,10 +73,23 @@ class EpubParser private constructor(
         var containerXml = readZipText(zf, "META-INF/container.xml")
         var opfPath: String? = null
         if (containerXml == null) {
-            val entries = zf.listEntries()
-            val nestedContainer = entries
-                .filter { !it.isDirectory && it.name.replace('\\', '/').lowercase().endsWith("meta-inf/container.xml") }
-                .minByOrNull { it.name.length }
+            var nestedContainer: ZipArchive.ArchiveEntry? = null
+            var fallbackOpf: ZipArchive.ArchiveEntry? = null
+            for (e in zf.listEntries()) {
+                if (e.isDirectory) continue
+                val n = e.name
+                if (n.endsWith("container.xml", ignoreCase = true) &&
+                    n.replace('\\', '/').endsWith("meta-inf/container.xml", ignoreCase = true)
+                ) {
+                    if (nestedContainer == null || n.length < nestedContainer.name.length) {
+                        nestedContainer = e
+                    }
+                } else if (n.endsWith(".opf", ignoreCase = true)) {
+                    if (fallbackOpf == null || n.length < fallbackOpf.name.length) {
+                        fallbackOpf = e
+                    }
+                }
+            }
             if (nestedContainer != null) {
                 val normName = nestedContainer.name.replace('\\', '/')
                 val idx = normName.lowercase().lastIndexOf("meta-inf/container.xml")
@@ -84,9 +97,6 @@ class EpubParser private constructor(
                 containerXml = readEntryText(zf, nestedContainer)
             } else {
                 // Last-resort fallback: locate the shallowest .opf package anywhere in the archive
-                val fallbackOpf = entries
-                    .filter { !it.isDirectory && it.name.endsWith(".opf", ignoreCase = true) }
-                    .minByOrNull { it.name.length }
                 opfPath = fallbackOpf?.name
             }
         }
@@ -398,7 +408,7 @@ class EpubParser private constructor(
     }
 
     override fun search(query: String, maxHits: Int): List<SearchHit> {
-        val needle = query.trim().lowercase()
+        val needle = query.trim()
         if (needle.isEmpty()) return emptyList()
         val hits = ArrayList<SearchHit>()
         val zf = archive ?: return hits
@@ -406,10 +416,9 @@ class EpubParser private constructor(
             if (hits.size >= maxHits) break
             val raw = readZipText(zf, spine[idx].href) ?: continue
             val plain = HtmlLiteParser.stripToPlainText(raw)
-            val lower = plain.lowercase()
             var from = 0
             while (hits.size < maxHits) {
-                val found = lower.indexOf(needle, from)
+                val found = plain.indexOf(needle, from, ignoreCase = true)
                 if (found < 0) break
                 val sStart = (found - 36).coerceAtLeast(0)
                 val sEnd = (found + needle.length + 52).coerceAtMost(plain.length)

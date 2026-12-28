@@ -142,21 +142,22 @@ class TxtParser(private val file: File) : BookParser {
     }
 
     override fun search(query: String, maxHits: Int): List<SearchHit> {
-        val needle = query.trim().lowercase()
+        val needle = query.trim()
         if (needle.isEmpty()) return emptyList()
         val hits = ArrayList<SearchHit>()
+        var buf = ByteArray(0)
         RandomAccessFile(file, "r").use { raf ->
             for (idx in slices.indices) {
                 if (hits.size >= maxHits) break
                 val s = slices[idx]
-                val buf = ByteArray((s.endByte - s.startByte).toInt().coerceAtLeast(0))
+                val sliceLen = (s.endByte - s.startByte).toInt().coerceAtLeast(0)
+                if (buf.size < sliceLen) buf = ByteArray(sliceLen)
                 raf.seek(s.startByte)
-                raf.readFully(buf)
-                val text = String(buf, charset)
-                val lower = text.lowercase()
+                raf.readFully(buf, 0, sliceLen)
+                val text = String(buf, 0, sliceLen, charset)
                 var from = 0
                 while (hits.size < maxHits) {
-                    val found = lower.indexOf(needle, from)
+                    val found = text.indexOf(needle, from, ignoreCase = true)
                     if (found < 0) break
                     val st = (found - 36).coerceAtLeast(0)
                     val en = (found + needle.length + 52).coerceAtMost(text.length)

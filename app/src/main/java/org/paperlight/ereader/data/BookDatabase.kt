@@ -72,11 +72,31 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE highlights (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id INTEGER NOT NULL,
+                chapter_index INTEGER NOT NULL,
+                quote_text TEXT NOT NULL,
+                prefix_context TEXT NOT NULL DEFAULT '',
+                suffix_context TEXT NOT NULL DEFAULT '',
+                start_offset INTEGER NOT NULL DEFAULT 0,
+                end_offset INTEGER NOT NULL DEFAULT 0,
+                color_key TEXT NOT NULL DEFAULT 'yellow',
+                note TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
         db.execSQL("CREATE INDEX idx_books_lib ON books(library_id)")
         db.execSQL("CREATE INDEX idx_books_fav ON books(is_favorite)")
         db.execSQL("CREATE INDEX idx_books_source_key ON books(source_key)")
         db.execSQL("CREATE INDEX idx_bookmarks_book ON bookmarks(book_id)")
         db.execSQL("CREATE INDEX idx_history_time ON history(opened_at DESC)")
+        db.execSQL("CREATE INDEX idx_highlights_book_chapter ON highlights(book_id, chapter_index)")
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -122,6 +142,28 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         }
         if (oldVersion < 3) {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_books_source_key ON books(source_key)")
+        }
+        if (oldVersion < 4) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS highlights (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    book_id INTEGER NOT NULL,
+                    chapter_index INTEGER NOT NULL,
+                    quote_text TEXT NOT NULL,
+                    prefix_context TEXT NOT NULL DEFAULT '',
+                    suffix_context TEXT NOT NULL DEFAULT '',
+                    start_offset INTEGER NOT NULL DEFAULT 0,
+                    end_offset INTEGER NOT NULL DEFAULT 0,
+                    color_key TEXT NOT NULL DEFAULT 'yellow',
+                    note TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_highlights_book_chapter ON highlights(book_id, chapter_index)")
         }
     }
 
@@ -188,9 +230,16 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
     @Synchronized
     fun deleteLibrary(id: Long, moveBooksToId: Long = 1L) {
         if (id == 1L) return
-        val cv = ContentValues().apply { put("library_id", moveBooksToId) }
-        writableDatabase.update("books", cv, "library_id=?", arrayOf(id.toString()))
-        writableDatabase.delete("libraries", "id=?", arrayOf(id.toString()))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply { put("library_id", moveBooksToId) }
+            db.update("books", cv, "library_id=?", arrayOf(id.toString()))
+            db.delete("libraries", "id=?", arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     @Synchronized
@@ -412,9 +461,18 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
 
     @Synchronized
     fun deleteBook(bookId: Long) {
-        writableDatabase.delete("bookmarks", "book_id=?", arrayOf(bookId.toString()))
-        writableDatabase.delete("history", "book_id=?", arrayOf(bookId.toString()))
-        writableDatabase.delete("books", "id=?", arrayOf(bookId.toString()))
+        val db = writableDatabase
+        val idArg = arrayOf(bookId.toString())
+        db.beginTransaction()
+        try {
+            db.delete("highlights", "book_id=?", idArg)
+            db.delete("bookmarks", "book_id=?", idArg)
+            db.delete("history", "book_id=?", idArg)
+            db.delete("books", "id=?", idArg)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     // --- History ---
@@ -422,15 +480,21 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
     @Synchronized
     fun recordHistory(bookId: Long, openedAt: Long = System.currentTimeMillis()) {
         val db = writableDatabase
-        // Keep a clean timeline: avoid duplicate consecutive entries for the same book
-        db.delete("history", "book_id=?", arrayOf(bookId.toString()))
-        val cv = ContentValues().apply {
-            put("book_id", bookId)
-            put("opened_at", openedAt)
+        db.beginTransaction()
+        try {
+            // Keep a clean timeline: avoid duplicate consecutive entries for the same book
+            db.delete("history", "book_id=?", arrayOf(bookId.toString()))
+            val cv = ContentValues().apply {
+                put("book_id", bookId)
+                put("opened_at", openedAt)
+            }
+            db.insert("history", null, cv)
+            // Cap history to latest 200 items to stay ultra-light
+            db.execSQL("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY opened_at DESC LIMIT 200)")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        db.insert("history", null, cv)
-        // Cap history to latest 200 items to stay ultra-light
-        db.execSQL("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY opened_at DESC LIMIT 200)")
     }
 
     @Synchronized
@@ -537,6 +601,149 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         writableDatabase.delete("bookmarks", "id=?", arrayOf(id.toString()))
     }
 
+    // --- Highlights ---
+
+    @Synchronized
+    fun addHighlight(highlight: BookHighlight): Long {
+        val now = System.currentTimeMillis()
+        val createdAt = if (highlight.createdAt > 0L) highlight.createdAt else now
+        val updatedAt = if (highlight.updatedAt > 0L) highlight.updatedAt else createdAt
+        val start = highlight.startOffset.coerceAtLeast(0)
+        val end = highlight.endOffset.coerceAtLeast(start)
+        val cv = ContentValues(11).apply {
+            put("book_id", highlight.bookId)
+            put("chapter_index", highlight.chapterIndex.coerceAtLeast(0))
+            put("quote_text", highlight.quoteText)
+            put("prefix_context", highlight.prefixContext)
+            put("suffix_context", highlight.suffixContext)
+            put("start_offset", start)
+            put("end_offset", end)
+            put("color_key", HighlightColor.fromKey(highlight.colorKey).key)
+            put("note", highlight.note?.trim()?.ifEmpty { null })
+            put("created_at", createdAt)
+            put("updated_at", updatedAt)
+        }
+        return writableDatabase.insert("highlights", null, cv)
+    }
+
+    @Synchronized
+    fun getHighlight(id: Long): BookHighlight? {
+        readableDatabase.query(
+            "highlights", null, "id=?", arrayOf(id.toString()), null, null, null, "1"
+        ).use { c ->
+            return c.readHighlights().firstOrNull()
+        }
+    }
+
+    @Synchronized
+    fun getHighlightsForBook(bookId: Long): List<BookHighlight> {
+        readableDatabase.query(
+            "highlights",
+            null,
+            "book_id=?",
+            arrayOf(bookId.toString()),
+            null,
+            null,
+            "chapter_index ASC, start_offset ASC, created_at ASC"
+        ).use { c ->
+            return c.readHighlights()
+        }
+    }
+
+    @Synchronized
+    fun getHighlightsForChapter(bookId: Long, chapterIndex: Int): List<BookHighlight> {
+        readableDatabase.query(
+            "highlights",
+            null,
+            "book_id=? AND chapter_index=?",
+            arrayOf(bookId.toString(), chapterIndex.toString()),
+            null,
+            null,
+            "start_offset ASC, created_at ASC"
+        ).use { c ->
+            return c.readHighlights()
+        }
+    }
+
+    @Synchronized
+    fun getAllHighlights(): List<BookHighlight> {
+        readableDatabase.query(
+            "highlights",
+            null,
+            null,
+            null,
+            null,
+            null,
+            "book_id ASC, chapter_index ASC, start_offset ASC, created_at ASC"
+        ).use { c ->
+            return c.readHighlights()
+        }
+    }
+
+    @Synchronized
+    fun updateHighlight(highlight: BookHighlight): Boolean {
+        if (highlight.id <= 0L) return false
+        val start = highlight.startOffset.coerceAtLeast(0)
+        val end = highlight.endOffset.coerceAtLeast(start)
+        val cv = ContentValues(8).apply {
+            put("quote_text", highlight.quoteText)
+            put("prefix_context", highlight.prefixContext)
+            put("suffix_context", highlight.suffixContext)
+            put("start_offset", start)
+            put("end_offset", end)
+            put("color_key", HighlightColor.fromKey(highlight.colorKey).key)
+            put("note", highlight.note?.trim()?.ifEmpty { null })
+            put("updated_at", System.currentTimeMillis())
+        }
+        return writableDatabase.update("highlights", cv, "id=?", arrayOf(highlight.id.toString())) > 0
+    }
+
+    @Synchronized
+    fun deleteHighlight(id: Long): Boolean {
+        return writableDatabase.delete("highlights", "id=?", arrayOf(id.toString())) > 0
+    }
+
+    @Synchronized
+    fun deleteHighlightsForBook(bookId: Long): Int {
+        return writableDatabase.delete("highlights", "book_id=?", arrayOf(bookId.toString()))
+    }
+
+    private fun Cursor.readHighlights(): List<BookHighlight> {
+        if (!moveToFirst()) return emptyList()
+        val idIdx = getColumnIndexOrThrow("id")
+        val bookIdIdx = getColumnIndexOrThrow("book_id")
+        val chapterIdx = getColumnIndexOrThrow("chapter_index")
+        val quoteIdx = getColumnIndexOrThrow("quote_text")
+        val prefixIdx = getColumnIndexOrThrow("prefix_context")
+        val suffixIdx = getColumnIndexOrThrow("suffix_context")
+        val startIdx = getColumnIndexOrThrow("start_offset")
+        val endIdx = getColumnIndexOrThrow("end_offset")
+        val colorIdx = getColumnIndexOrThrow("color_key")
+        val noteIdx = getColumnIndexOrThrow("note")
+        val createdIdx = getColumnIndexOrThrow("created_at")
+        val updatedIdx = getColumnIndexOrThrow("updated_at")
+        val list = ArrayList<BookHighlight>(count.coerceAtLeast(1))
+        do {
+            list.add(
+                BookHighlight(
+                    id = getLong(idIdx),
+                    bookId = getLong(bookIdIdx),
+                    chapterIndex = getInt(chapterIdx),
+                    quoteText = getString(quoteIdx),
+                    prefixContext = getString(prefixIdx) ?: "",
+                    suffixContext = getString(suffixIdx) ?: "",
+                    startOffset = getInt(startIdx),
+                    endOffset = getInt(endIdx),
+                    colorKey = HighlightColor.fromKey(getString(colorIdx)).key,
+                    note = if (isNull(noteIdx)) null else getString(noteIdx),
+                    createdAt = getLong(createdIdx),
+                    updatedAt = getLong(updatedIdx)
+                )
+            )
+        } while (moveToNext())
+        return list
+    }
+
     private fun Cursor.toBook(): Book = Book(
         id = getLong(getColumnIndexOrThrow("id")),
         libraryId = getLong(getColumnIndexOrThrow("library_id")),
@@ -559,6 +766,6 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
 
     companion object {
         private const val DB_NAME = "paperlight.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
@@ -32,12 +33,36 @@ import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.OverScroller
 import org.paperlight.ereader.PaperlightApp
+import org.paperlight.ereader.data.BookHighlight
 import org.paperlight.ereader.data.BundledFonts
 import org.paperlight.ereader.data.FontFamilyOption
+import org.paperlight.ereader.data.HighlightColor
 import org.paperlight.ereader.data.PageTurnMode
 import org.paperlight.ereader.data.PrefsManager
+import java.text.BreakIterator
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Shared selection / highlight payload returned by both [ReaderEngineView] and [WebViewReaderHost].
+ * Coordinates in [rect] are view-local pixels relative to the reader view.
+ */
+data class TextSelectionInfo(
+    val quoteText: String,
+    val prefixContext: String,
+    val suffixContext: String,
+    val startOffset: Int,
+    val endOffset: Int,
+    val rect: RectF
+)
+
+data class HighlightTapInfo(
+    val highlightId: Long,
+    val rect: RectF
+)
 
 /**
  * Core high-speed native Canvas + StaticLayout rendering engine.
@@ -62,11 +87,21 @@ class ReaderEngineView(
         fun onRequestPrevChapter()
         fun onBrightnessDrag(deltaFraction: Float)
         fun onImageLongPress(imageKey: String)
+        fun onTextSelected(selection: TextSelectionInfo) {}
+        fun onSelectionCleared() {}
+        fun onHighlightTapped(tap: HighlightTapInfo) {}
     }
 
     var listener: Listener? = null
 
     private data class PageSlice(val startLine: Int, val endLine: Int, val topY: Int, val bottomY: Int)
+
+    private data class ResolvedHighlight(
+        val id: Long,
+        val start: Int,
+        val end: Int,
+        val colorKey: String
+    )
 
     private data class LayoutResult(
         val layout: StaticLayout,
@@ -116,6 +151,31 @@ class ReaderEngineView(
     // Search highlight span tracking & async layout status
     private var activeHighlightSpan: BackgroundColorSpan? = null
     private var layoutPending = false
+
+    // Persistent user highlights & active text selection (drawn on Canvas: zero layout rebuilds,
+    // zero StaticLayout race, zero interference with search highlights or TextLineSpacingSpan!)
+    private val chapterHighlights = LinkedHashMap<Long, BookHighlight>()
+    private val resolvedHighlights = ArrayList<ResolvedHighlight>()
+    private var pendingScrollToHighlightId: Long? = null
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.5f)
+        color = Color.WHITE
+    }
+    private val drawRect = RectF()
+    private val startHandlePos = floatArrayOf(-1f, -1f) // bottom-center anchor in view coords
+    private val endHandlePos = floatArrayOf(-1f, -1f)
+    private var selStart = -1
+    private var selEnd = -1
+    private var cachedSelectedText = ""
+    private var draggingHandle = HANDLE_NONE
+    private var selectionActiveAtDown = false
+    private var ignoreNextTapUp = false
+    private val handleRadius = dp(9f)
+    private val handleHitRadius = dp(26f)
+    private val highlightCornerRadius = dp(2f)
 
     // Continuous scroll state
     private var scrollOffsetY = 0f
@@ -169,7 +229,19 @@ class ReaderEngineView(
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            if (isDraggingBrightness || isDraggingPage || isScrollingVertically) return true
+            if (isDraggingBrightness || isDraggingPage || isScrollingVertically || ignoreNextTapUp) {
+                ignoreNextTapUp = false
+                return true
+            }
+            if (selectionActiveAtDown || hasActiveSelection()) {
+                clearSelection()
+                return true
+            }
+            val hit = findHighlightAt(e.x, e.y)
+            if (hit != null) {
+                listener?.onHighlightTapped(hit)
+                return true
+            }
             val w = width.coerceAtLeast(1)
             val xFrac = e.x / w
             when (prefs.tapZoneMode) {
@@ -192,11 +264,25 @@ class ReaderEngineView(
         }
 
         override fun onLongPress(e: MotionEvent) {
-            if (isDraggingBrightness || isDraggingPage || isScrollingVertically) return
+            if (isDraggingBrightness || isDraggingPage || isScrollingVertically || draggingHandle != HANDLE_NONE) return
             val key = findImageKeyAt(e.y)
             if (key != null) {
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 listener?.onImageLongPress(key)
+                return
+            }
+            val offset = offsetForTouch(e.x, e.y, requireOnText = true)
+            if (offset >= 0 && content.isNotEmpty()) {
+                val (ws, we) = findWordBounds(content, offset)
+                if (we > ws) {
+                    selStart = ws
+                    selEnd = we
+                    cachedSelectedText = extractCleanText(content, ws, we)
+                    ignoreNextTapUp = true
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    invalidate()
+                    listener?.onTextSelected(buildSelectionInfo(ws, we))
+                }
             }
         }
 
@@ -251,6 +337,10 @@ class ReaderEngineView(
     ) {
         pageAnimator?.cancel()
         activeHighlightSpan = null
+        clearSelectionInternal(notify = true)
+        chapterHighlights.clear()
+        resolvedHighlights.clear()
+        pendingScrollToHighlightId = null
         var targetOffset = if (goToLastPage) Int.MAX_VALUE else initialCharOffset.coerceAtLeast(0)
         // Apply search highlight BEFORE dispatching async layout so the background StaticLayout
         // thread never races with SpannableStringBuilder mutations on the UI thread.
@@ -265,6 +355,293 @@ class ReaderEngineView(
         content = resolvedContent
         pendingCharOffset = targetOffset
         rebuildLayout(keepOffset = false)
+    }
+
+    // ---- Persistent Highlights & Selection Public API (matches WebViewReaderHost) ----
+
+    fun setHighlights(highlights: List<BookHighlight>) {
+        chapterHighlights.clear()
+        for (hl in highlights) {
+            chapterHighlights[hl.id] = hl
+        }
+        rebuildResolvedHighlights()
+        pendingScrollToHighlightId?.let { id ->
+            if (scrollToHighlightInternal(id)) {
+                pendingScrollToHighlightId = null
+            }
+        }
+        invalidate()
+    }
+
+    fun addOrUpdateHighlight(highlight: BookHighlight) {
+        chapterHighlights[highlight.id] = highlight
+        rebuildResolvedHighlights()
+        invalidate()
+    }
+
+    fun removeHighlight(id: Long) {
+        if (chapterHighlights.remove(id) != null) {
+            resolvedHighlights.removeAll { it.id == id }
+            invalidate()
+        }
+    }
+
+    fun scrollToHighlight(id: Long) {
+        if (!scrollToHighlightInternal(id)) {
+            pendingScrollToHighlightId = id
+        }
+    }
+
+    private fun scrollToHighlightInternal(id: Long): Boolean {
+        val target = resolvedHighlights.firstOrNull { it.id == id } ?: return false
+        if (layout == null || layoutPending) {
+            pendingCharOffset = target.start
+            return false
+        }
+        jumpToCharOffset(target.start)
+        return true
+    }
+
+    fun clearSelection() {
+        clearSelectionInternal(notify = true)
+    }
+
+    fun getSelectedText(): String = if (hasActiveSelection()) cachedSelectedText else ""
+
+    fun hasActiveSelection(): Boolean = selStart >= 0 && selEnd > selStart && selEnd <= content.length
+
+    private fun clearSelectionInternal(notify: Boolean) {
+        val had = selStart >= 0 || selEnd >= 0
+        selStart = -1
+        selEnd = -1
+        cachedSelectedText = ""
+        draggingHandle = HANDLE_NONE
+        startHandlePos[0] = -1f
+        startHandlePos[1] = -1f
+        endHandlePos[0] = -1f
+        endHandlePos[1] = -1f
+        if (had) {
+            invalidate()
+            if (notify) listener?.onSelectionCleared()
+        }
+    }
+
+    private fun rebuildResolvedHighlights() {
+        resolvedHighlights.clear()
+        if (chapterHighlights.isEmpty() || content.isEmpty()) return
+        val fullText = content.toString()
+        for (hl in chapterHighlights.values) {
+            val range = resolveHighlightRange(fullText, hl)
+            if (range != null && range.second > range.first) {
+                resolvedHighlights.add(ResolvedHighlight(hl.id, range.first, range.second, hl.colorKey))
+            }
+        }
+        resolvedHighlights.sortBy { it.start }
+    }
+
+    private fun resolveHighlightRange(fullText: String, hl: BookHighlight): Pair<Int, Int>? {
+        val q = hl.quoteText
+        if (q.isEmpty()) return null
+        val textLen = fullText.length
+        // 1. Exact offset match (O(1) fast path for same-engine highlights)
+        if (hl.startOffset in 0 until textLen && hl.endOffset in (hl.startOffset + 1)..textLen) {
+            val slice = fullText.substring(hl.startOffset, hl.endOffset)
+            if (slice == q || cleanInlineText(slice) == q) {
+                return hl.startOffset to hl.endOffset
+            }
+        }
+        // 2. Context match (prefix + quote + suffix) near stored offset
+        val pre = hl.prefixContext
+        val suf = hl.suffixContext
+        if (pre.isNotEmpty() || suf.isNotEmpty()) {
+            val needle = pre + q + suf
+            val searchFrom = (hl.startOffset - pre.length - 96).coerceAtLeast(0)
+            var idx = fullText.indexOf(needle, searchFrom)
+            if (idx < 0) idx = fullText.indexOf(needle)
+            if (idx >= 0) {
+                val s = idx + pre.length
+                return s to (s + q.length).coerceAtMost(textLen)
+            }
+        }
+        // 3. Nearest quote match
+        var bestIdx = -1
+        var bestDist = Int.MAX_VALUE
+        var from = 0
+        while (true) {
+            val idx = fullText.indexOf(q, from)
+            if (idx < 0) break
+            val dist = if (hl.startOffset >= 0) abs(idx - hl.startOffset) else idx
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = idx
+            }
+            from = idx + 1
+            if (hl.startOffset < 0) break
+        }
+        if (bestIdx >= 0) {
+            return bestIdx to (bestIdx + q.length).coerceAtMost(textLen)
+        }
+        return null
+    }
+
+    private fun cleanInlineText(s: String): String = s.replace('\uFFFC', ' ').trim()
+
+    private fun extractCleanText(src: CharSequence, start: Int, end: Int): String {
+        val s = start.coerceIn(0, src.length)
+        val e = end.coerceIn(s, src.length)
+        return src.subSequence(s, e).toString().replace('\uFFFC', ' ').trim()
+    }
+
+    private fun buildSelectionInfo(start: Int, end: Int): TextSelectionInfo {
+        val s = start.coerceIn(0, content.length)
+        val e = end.coerceIn(s, content.length)
+        val quote = extractCleanText(content, s, e)
+        val pre = if (s > 0) extractCleanText(content, (s - CONTEXT_WINDOW).coerceAtLeast(0), s) else ""
+        val suf = if (e < content.length) extractCleanText(content, e, (e + CONTEXT_WINDOW).coerceAtMost(content.length)) else ""
+        val rect = computeSelectionRect(s, e)
+        return TextSelectionInfo(
+            quoteText = quote,
+            prefixContext = pre,
+            suffixContext = suf,
+            startOffset = s,
+            endOffset = e,
+            rect = rect
+        )
+    }
+
+    private fun findWordBounds(src: CharSequence, offset: Int): Pair<Int, Int> {
+        val len = src.length
+        if (len == 0) return 0 to 0
+        val safe = offset.coerceIn(0, len - 1)
+        return try {
+            val str = src.toString()
+            val bi = BreakIterator.getWordInstance()
+            bi.setText(str)
+            var s = if (bi.isBoundary(safe)) safe else bi.preceding(safe)
+            var e = bi.following(safe)
+            if (s == BreakIterator.DONE) s = 0
+            if (e == BreakIterator.DONE) e = len
+            // Trim whitespace or object replacement glyphs
+            while (s < e && (str[s].isWhitespace() || str[s] == '\uFFFC')) s++
+            while (e > s && (str[e - 1].isWhitespace() || str[e - 1] == '\uFFFC')) e--
+            if (e <= s) expandWordFallback(str, safe) else s to e
+        } catch (_: Throwable) {
+            expandWordFallback(src.toString(), safe)
+        }
+    }
+
+    private fun expandWordFallback(str: String, offset: Int): Pair<Int, Int> {
+        val len = str.length
+        var i = offset.coerceIn(0, (len - 1).coerceAtLeast(0))
+        if (str[i].isWhitespace() || str[i] == '\uFFFC') {
+            return 0 to 0
+        }
+        var s = i
+        var e = i + 1
+        while (s > 0 && isWordChar(str[s - 1])) s--
+        while (e < len && isWordChar(str[e])) e++
+        return s to e
+    }
+
+    private fun isWordChar(c: Char): Boolean = c.isLetterOrDigit() || c == '\'' || c == '\u2019' || c == '-'
+
+    private fun offsetForTouch(viewX: Float, viewY: Float, requireOnText: Boolean): Int {
+        val lay = layout ?: return -1
+        if (lay.lineCount == 0 || content.isEmpty()) return -1
+        val mh = dp(prefs.marginHorizontalDp.toFloat())
+        val mv = dp(prefs.marginVerticalDp.toFloat())
+        val layoutX = viewX - mh
+        val layoutY = if (prefs.continuousScroll) {
+            (viewY - mv + scrollOffsetY).toInt()
+        } else {
+            val slice = pages.getOrNull(currentPage) ?: return -1
+            (viewY - mv + slice.topY).toInt()
+        }
+        if (requireOnText && (layoutY < 0 || layoutY > lay.height)) return -1
+        val line = lay.getLineForVertical(layoutY.coerceIn(0, lay.height.coerceAtLeast(1)))
+        if (requireOnText) {
+            val lineLeft = lay.getLineLeft(line) - dp(6f)
+            val lineRight = lay.getLineRight(line) + dp(6f)
+            if (layoutX < lineLeft || layoutX > lineRight) return -1
+        }
+        val raw = lay.getOffsetForHorizontal(line, layoutX).coerceIn(0, content.length)
+        return if (requireOnText && raw < content.length && content[raw] == '\uFFFC') -1 else raw
+    }
+
+    private fun findHighlightAt(viewX: Float, viewY: Float): HighlightTapInfo? {
+        if (resolvedHighlights.isEmpty()) return null
+        val lay = layout ?: return null
+        if (lay.lineCount == 0) return null
+        val mh = dp(prefs.marginHorizontalDp.toFloat())
+        val mv = dp(prefs.marginVerticalDp.toFloat())
+        val layoutX = viewX - mh
+        val layoutY = if (prefs.continuousScroll) {
+            (viewY - mv + scrollOffsetY).toInt()
+        } else {
+            val slice = pages.getOrNull(currentPage) ?: return null
+            (viewY - mv + slice.topY).toInt()
+        }
+        if (layoutY < 0 || layoutY > lay.height) return null
+        val line = lay.getLineForVertical(layoutY.coerceIn(0, lay.height.coerceAtLeast(1)))
+        val slack = dp(6f)
+        if (layoutX < lay.getLineLeft(line) - slack || layoutX > lay.getLineRight(line) + slack) return null
+        val offset = lay.getOffsetForHorizontal(line, layoutX)
+        val hit = resolvedHighlights.firstOrNull { offset in it.start..it.end } ?: return null
+        return HighlightTapInfo(hit.id, computeSelectionRect(hit.start, hit.end))
+    }
+
+    private fun computeSelectionRect(start: Int, end: Int): RectF {
+        val lay = layout ?: return RectF(0f, 0f, 0f, 0f)
+        val w = width.toFloat().coerceAtLeast(1f)
+        val h = height.toFloat().coerceAtLeast(1f)
+        if (lay.lineCount == 0 || end <= start) return RectF(w * 0.5f, h * 0.5f, w * 0.5f, h * 0.5f)
+        val mh = dp(prefs.marginHorizontalDp.toFloat())
+        val mv = dp(prefs.marginVerticalDp.toFloat())
+        val visTop = if (prefs.continuousScroll) scrollOffsetY else (pages.getOrNull(currentPage)?.topY?.toFloat() ?: 0f)
+        val visBottom = if (prefs.continuousScroll) scrollOffsetY + (h - mv * 2f) else (pages.getOrNull(currentPage)?.bottomY?.toFloat() ?: h)
+        val startLine = lay.getLineForOffset(start.coerceIn(0, content.length))
+        val endLine = lay.getLineForOffset((end - 1).coerceIn(0, content.length))
+        var minL = Float.MAX_VALUE
+        var maxR = 0f
+        var minT = Float.MAX_VALUE
+        var maxB = 0f
+        for (line in startLine..endLine) {
+            val lTop = lay.getLineTop(line).toFloat()
+            val lBot = (lay.getLineBaseline(line) + lay.getLineDescent(line)).coerceAtMost(lay.getLineBottom(line)).toFloat()
+            if (lBot < visTop || lTop > visBottom) continue
+            val ls = lay.getLineStart(line)
+            val le = lay.getLineVisibleEnd(line).coerceAtLeast(ls)
+            val segS = max(start, ls).coerceIn(ls, le)
+            val segE = min(end, le).coerceIn(segS, le)
+            val x1 = lay.getPrimaryHorizontal(segS)
+            val x2 = if (segE >= le) lay.getLineRight(line) else lay.getPrimaryHorizontal(segE)
+            val left = min(x1, x2) + mh
+            val right = max(x1, x2) + mh
+            val top = mv + lTop - visTop
+            val bottom = mv + lBot - visTop
+            if (left < minL) minL = left
+            if (right > maxR) maxR = right
+            if (top < minT) minT = top
+            if (bottom > maxB) maxB = bottom
+        }
+        if (minL == Float.MAX_VALUE) {
+            return RectF(w * 0.25f, h * 0.45f, w * 0.75f, h * 0.55f)
+        }
+        val clampedL = minL.coerceIn(0f, w)
+        val clampedR = maxR.coerceIn(clampedL, w)
+        val clampedT = minT.coerceIn(0f, h)
+        val clampedB = maxB.coerceIn(clampedT, h)
+        return RectF(clampedL, clampedT, clampedR, clampedB)
+    }
+
+    private fun hitTestHandle(x: Float, y: Float): Int {
+        if (!hasActiveSelection()) return HANDLE_NONE
+        val dStart = if (startHandlePos[0] >= 0f) hypot(x - startHandlePos[0], y - (startHandlePos[1] + handleRadius)) else Float.MAX_VALUE
+        val dEnd = if (endHandlePos[0] >= 0f) hypot(x - endHandlePos[0], y - (endHandlePos[1] + handleRadius)) else Float.MAX_VALUE
+        if (dStart <= handleHitRadius || dEnd <= handleHitRadius) {
+            return if (dStart <= dEnd) HANDLE_START else HANDLE_END
+        }
+        return HANDLE_NONE
     }
 
     fun applyStyleChanges(preserveReadingPosition: Boolean = true) {
@@ -361,6 +738,7 @@ class ReaderEngineView(
     fun pageCount(): Int = pages.size.coerceAtLeast(1)
 
     fun seekToFraction(fraction: Float) {
+        clearSelectionInternal(notify = true)
         val f = fraction.coerceIn(0f, 1f)
         pageAnimator?.cancel()
         prevPageForAnim = -1
@@ -376,6 +754,7 @@ class ReaderEngineView(
     }
 
     fun nextPage(): Boolean {
+        clearSelectionInternal(notify = true)
         if (prefs.continuousScroll) {
             val step = (height - dp(prefs.marginVerticalDp * 2f)).coerceAtLeast(120f) * 0.88f
             val maxS = getMaxScrollY()
@@ -401,6 +780,7 @@ class ReaderEngineView(
     }
 
     fun prevPage(): Boolean {
+        clearSelectionInternal(notify = true)
         if (prefs.continuousScroll) {
             val step = (height - dp(prefs.marginVerticalDp * 2f)).coerceAtLeast(120f) * 0.88f
             if (scrollOffsetY <= 4f) {
@@ -750,6 +1130,11 @@ class ReaderEngineView(
         animProgress = 1f
         isDraggingPage = false
         dragOffsetX = 0f
+        rebuildResolvedHighlights()
+        pendingScrollToHighlightId?.let { id ->
+            pendingScrollToHighlightId = null
+            if (scrollToHighlightInternal(id)) return
+        }
         invalidate()
         notifyPosition()
     }
@@ -895,11 +1280,15 @@ class ReaderEngineView(
         val marginV = dp(prefs.marginVerticalDp.toFloat())
 
         if (prefs.continuousScroll) {
+            val visTop = scrollOffsetY.toInt()
+            val visBottom = (scrollOffsetY + height - marginV * 2f).toInt()
             canvas.save()
             canvas.clipRect(0f, marginV, width.toFloat(), height - marginV)
             canvas.translate(marginH, marginV - scrollOffsetY)
+            drawHighlightLayers(canvas, lay, visTop, visBottom)
             lay.draw(canvas)
             canvas.restore()
+            drawSelectionHandles(canvas, lay, marginH, marginV, scrollOffsetY, visTop, visBottom)
             return
         }
 
@@ -955,12 +1344,12 @@ class ReaderEngineView(
                 }
             }
         }
-        drawPageSlice(canvas, lay, curSlice, marginH, marginV, 255)
+        drawPageSlice(canvas, lay, curSlice, marginH, marginV, 255, drawHandles = true)
     }
 
     private fun drawPageSlice(
         canvas: Canvas, lay: StaticLayout, slice: PageSlice,
-        xOffset: Float, marginV: Float, alpha: Int
+        xOffset: Float, marginV: Float, alpha: Int, drawHandles: Boolean = false
     ) {
         val sliceH = (slice.bottomY - slice.topY).coerceAtLeast(1)
         val clipBottom = minOf(marginV + sliceH + 2f, (height - marginV).coerceAtLeast(marginV + 1f))
@@ -971,8 +1360,128 @@ class ReaderEngineView(
         }
         canvas.clipRect(xOffset - 4f, marginV, xOffset + lastContentWidth + 4f, clipBottom)
         canvas.translate(xOffset, marginV - slice.topY)
+        drawHighlightLayers(canvas, lay, slice.topY, slice.bottomY)
         lay.draw(canvas)
         canvas.restoreToCount(save)
+        if (drawHandles) {
+            drawSelectionHandles(canvas, lay, xOffset, marginV, slice.topY.toFloat(), slice.topY, slice.bottomY)
+        }
+    }
+
+    /**
+     * Draws persistent user highlights and active selection behind text lines in layout coords.
+     * Uses tight baseline+descent bounds so lineSpacingMult never stretches highlights vertically.
+     */
+    private fun drawHighlightLayers(canvas: Canvas, lay: StaticLayout, visTop: Int, visBottom: Int) {
+        if (lay.lineCount == 0) return
+        val firstLine = lay.getLineForVertical(visTop.coerceAtLeast(0))
+        val lastLine = lay.getLineForVertical(visBottom.coerceAtLeast(0))
+        val theme = prefs.effectiveTheme(context)
+        if (resolvedHighlights.isNotEmpty()) {
+            val alpha = if (theme.isDark) 148 else 158
+            for (i in 0 until resolvedHighlights.size) {
+                val hl = resolvedHighlights[i]
+                val sLine = lay.getLineForOffset(hl.start.coerceIn(0, content.length))
+                val eLine = lay.getLineForOffset((hl.end - 1).coerceIn(0, content.length))
+                if (eLine < firstLine || sLine > lastLine) continue
+                val hc = HighlightColor.fromKey(hl.colorKey)
+                val base = try {
+                    Color.parseColor(if (theme.isDark) hc.darkColorHex else hc.colorHex)
+                } catch (_: Throwable) {
+                    Color.parseColor("#FFE066")
+                }
+                highlightPaint.color = Color.argb(alpha, Color.red(base), Color.green(base), Color.blue(base))
+                drawRangeRects(canvas, lay, hl.start, hl.end, max(sLine, firstLine), min(eLine, lastLine))
+            }
+        }
+        if (hasActiveSelection()) {
+            val sLine = lay.getLineForOffset(selStart)
+            val eLine = lay.getLineForOffset((selEnd - 1).coerceAtLeast(selStart))
+            if (eLine >= firstLine && sLine <= lastLine) {
+                val acc = theme.accent
+                highlightPaint.color = Color.argb(82, Color.red(acc), Color.green(acc), Color.blue(acc))
+                drawRangeRects(canvas, lay, selStart, selEnd, max(sLine, firstLine), min(eLine, lastLine))
+            }
+        }
+    }
+
+    private fun drawRangeRects(
+        canvas: Canvas,
+        lay: StaticLayout,
+        rangeStart: Int,
+        rangeEnd: Int,
+        fromLine: Int,
+        toLine: Int
+    ) {
+        val len = content.length
+        for (line in fromLine..toLine) {
+            val ls = lay.getLineStart(line)
+            val le = lay.getLineVisibleEnd(line).coerceAtLeast(ls)
+            val segS = max(rangeStart, ls).coerceIn(ls, le)
+            val segE = min(rangeEnd, le).coerceIn(segS, le)
+            if (segE <= segS) continue
+            // Skip pure inline image placeholder lines so highlight bands never paint behind images.
+            if (segE - segS == 1 && segS < len && content[segS] == '\uFFFC') continue
+            val x1 = lay.getPrimaryHorizontal(segS)
+            val x2 = if (segE >= le) lay.getLineRight(line) else lay.getPrimaryHorizontal(segE)
+            val left = min(x1, x2)
+            val right = max(x1, x2)
+            if (right <= left) continue
+            val top = lay.getLineTop(line).toFloat()
+            val bottom = (lay.getLineBaseline(line) + lay.getLineDescent(line)).coerceAtMost(lay.getLineBottom(line)).toFloat()
+            drawRect.set(left, top, right, bottom)
+            canvas.drawRoundRect(drawRect, highlightCornerRadius, highlightCornerRadius, highlightPaint)
+        }
+    }
+
+    private fun drawSelectionHandles(
+        canvas: Canvas,
+        lay: StaticLayout,
+        xOffset: Float,
+        marginV: Float,
+        scrollTopY: Float,
+        visTop: Int,
+        visBottom: Int
+    ) {
+        startHandlePos[0] = -1f
+        startHandlePos[1] = -1f
+        endHandlePos[0] = -1f
+        endHandlePos[1] = -1f
+        if (!hasActiveSelection() || lay.lineCount == 0) return
+
+        val theme = prefs.effectiveTheme(context)
+        handlePaint.color = theme.accent
+        val stemW = dp(2f)
+
+        val sLine = lay.getLineForOffset(selStart)
+        val sTop = lay.getLineTop(sLine)
+        val sBot = (lay.getLineBaseline(sLine) + lay.getLineDescent(sLine)).coerceAtMost(lay.getLineBottom(sLine))
+        if (sBot >= visTop && sTop <= visBottom) {
+            val vx = xOffset + lay.getPrimaryHorizontal(selStart)
+            val vyTop = marginV + sTop - scrollTopY
+            val vyBot = marginV + sBot - scrollTopY
+            startHandlePos[0] = vx
+            startHandlePos[1] = vyBot
+            canvas.drawRect(vx - stemW * 0.5f, vyTop, vx + stemW * 0.5f, vyBot + handleRadius * 0.5f, handlePaint)
+            canvas.drawCircle(vx, vyBot + handleRadius, handleRadius, handlePaint)
+            canvas.drawCircle(vx, vyBot + handleRadius, handleRadius, handleStrokePaint)
+        }
+
+        val eLine = lay.getLineForOffset((selEnd - 1).coerceAtLeast(selStart))
+        val eTop = lay.getLineTop(eLine)
+        val eBot = (lay.getLineBaseline(eLine) + lay.getLineDescent(eLine)).coerceAtMost(lay.getLineBottom(eLine))
+        if (eBot >= visTop && eTop <= visBottom) {
+            val le = lay.getLineVisibleEnd(eLine).coerceAtLeast(lay.getLineStart(eLine))
+            val ex = if (selEnd >= le) lay.getLineRight(eLine) else lay.getPrimaryHorizontal(selEnd)
+            val vx = xOffset + ex
+            val vyTop = marginV + eTop - scrollTopY
+            val vyBot = marginV + eBot - scrollTopY
+            endHandlePos[0] = vx
+            endHandlePos[1] = vyBot
+            canvas.drawRect(vx - stemW * 0.5f, vyTop, vx + stemW * 0.5f, vyBot + handleRadius * 0.5f, handlePaint)
+            canvas.drawCircle(vx, vyBot + handleRadius, handleRadius, handlePaint)
+            canvas.drawCircle(vx, vyBot + handleRadius, handleRadius, handleStrokePaint)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -993,16 +1502,55 @@ class ReaderEngineView(
                 dragOffsetX = 0f
                 dragTargetDirection = 0
                 dragHasAdjacentPage = false
+                ignoreNextTapUp = false
+                selectionActiveAtDown = hasActiveSelection()
+                draggingHandle = hitTestHandle(event.x, event.y)
+                if (draggingHandle != HANDLE_NONE) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
                 gestureDetector.onTouchEvent(event)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (draggingHandle != HANDLE_NONE) {
+                    val offset = offsetForTouch(event.x, event.y - handleRadius * 1.4f, requireOnText = false)
+                    if (offset >= 0 && content.isNotEmpty()) {
+                        if (draggingHandle == HANDLE_START) {
+                            if (offset < selEnd) {
+                                selStart = offset
+                            } else if (offset > selEnd) {
+                                selStart = selEnd
+                                selEnd = offset.coerceAtMost(content.length)
+                                draggingHandle = HANDLE_END
+                            }
+                        } else {
+                            if (offset > selStart) {
+                                selEnd = offset.coerceAtMost(content.length)
+                            } else if (offset < selStart) {
+                                selEnd = selStart
+                                selStart = offset.coerceAtLeast(0)
+                                draggingHandle = HANDLE_START
+                            }
+                        }
+                        if (selEnd > selStart) {
+                            cachedSelectedText = extractCleanText(content, selStart, selEnd)
+                            invalidate()
+                        }
+                    }
+                    return true
+                }
                 val dx = event.x - lastX
                 val dy = event.y - lastY
                 val totalDx = event.x - downX
                 val totalDy = event.y - downY
                 lastX = event.x
                 lastY = event.y
+
+                // Keep accidental short drags from flipping pages while text is selected
+                if (selectionActiveAtDown) {
+                    return true
+                }
 
                 // Left-edge vertical drag controls window brightness
                 if (!isScrollingVertically && !isDraggingPage && downX < dp(36f) && abs(totalDy) > dp(16f) && abs(totalDy) > abs(totalDx)) {
@@ -1054,6 +1602,11 @@ class ReaderEngineView(
             MotionEvent.ACTION_CANCEL -> {
                 velocityTracker?.recycle()
                 velocityTracker = null
+                if (draggingHandle != HANDLE_NONE) {
+                    draggingHandle = HANDLE_NONE
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
                 if (isDraggingPage) {
                     if (dragHasAdjacentPage) {
                         animateDragSnapBack()
@@ -1074,6 +1627,15 @@ class ReaderEngineView(
                 val vx = velocityTracker?.xVelocity ?: 0f
                 velocityTracker?.recycle()
                 velocityTracker = null
+
+                if (draggingHandle != HANDLE_NONE) {
+                    draggingHandle = HANDLE_NONE
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    if (hasActiveSelection()) {
+                        listener?.onTextSelected(buildSelectionInfo(selStart, selEnd))
+                    }
+                    return true
+                }
 
                 if (isDraggingPage) {
                     val threshold = width * 0.20f
@@ -1124,5 +1686,12 @@ class ReaderEngineView(
         velocityTracker?.recycle()
         velocityTracker = null
         releaseTransitionBuffers()
+    }
+
+    companion object {
+        private const val HANDLE_NONE = 0
+        private const val HANDLE_START = 1
+        private const val HANDLE_END = 2
+        private const val CONTEXT_WINDOW = 40
     }
 }
