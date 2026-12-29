@@ -1549,12 +1549,16 @@ class ReaderEngineView(
 
                 // Keep accidental short drags from flipping pages while text is selected
                 if (selectionActiveAtDown) {
+                    if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
+                        cancelGestureDetector(event)
+                    }
                     return true
                 }
 
                 // Left-edge vertical drag controls window brightness
                 if (!isScrollingVertically && !isDraggingPage && downX < dp(36f) && abs(totalDy) > dp(16f) && abs(totalDy) > abs(totalDx)) {
                     isDraggingBrightness = true
+                    cancelGestureDetector(event)
                     listener?.onBrightnessDrag(-dy / (height * 0.7f).coerceAtLeast(200f))
                     return true
                 }
@@ -1579,6 +1583,7 @@ class ReaderEngineView(
                         val targetPage = currentPage + dir
                         isDraggingPage = true
                         dragTargetDirection = dir
+                        cancelGestureDetector(event)
                         pageAnimator?.cancel()
                         if (targetPage in pages.indices) {
                             dragHasAdjacentPage = prepareTransitionBitmaps(currentPage, targetPage)
@@ -1638,6 +1643,7 @@ class ReaderEngineView(
                 }
 
                 if (isDraggingPage) {
+                    cancelGestureDetector(event)
                     val threshold = width * 0.20f
                     val shouldCommit = (dragTargetDirection == 1 && (dragOffsetX < -threshold || vx < -500f)) ||
                         (dragTargetDirection == -1 && (dragOffsetX > threshold || vx > 500f))
@@ -1675,6 +1681,13 @@ class ReaderEngineView(
             }
         }
         return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+    }
+
+    private fun cancelGestureDetector(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        gestureDetector.onTouchEvent(cancel)
+        cancel.recycle()
     }
 
     override fun onDetachedFromWindow() {

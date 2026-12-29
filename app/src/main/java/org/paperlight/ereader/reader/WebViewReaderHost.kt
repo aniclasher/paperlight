@@ -151,6 +151,9 @@ class WebViewReaderHost(
                         }
                     }
                 }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    touchMoved = true
+                }
                 MotionEvent.ACTION_UP -> {
                     val elapsed = ev.eventTime - downTimeMs
                     val dx = abs(ev.x - downX)
@@ -162,6 +165,10 @@ class WebViewReaderHost(
                         !selectionMutatedDuringGesture
 
                     if (isShortTap) {
+                        // Cancel Chromium's pending long-press timer scheduled at ACTION_DOWN.
+                        // Returning true here swallows ACTION_UP; without ACTION_CANCEL,
+                        // WebView fires a phantom long-press ~500ms later and selects the word.
+                        cancelWebViewTouch(ev)
                         if (selectionAtDown || activeSelection) {
                             clearSelection()
                             return@setOnTouchListener true
@@ -191,6 +198,13 @@ class WebViewReaderHost(
             }
             false
         }
+    }
+
+    private fun cancelWebViewTouch(ev: MotionEvent) {
+        val cancel = MotionEvent.obtain(ev)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        super.onTouchEvent(cancel)
+        cancel.recycle()
     }
 
     override fun startActionMode(callback: ActionMode.Callback?): ActionMode? {

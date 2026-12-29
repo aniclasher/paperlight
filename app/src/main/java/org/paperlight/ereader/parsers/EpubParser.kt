@@ -155,10 +155,51 @@ class EpubParser private constructor(
 
     override fun readCoverBytes(): ByteArray? {
         val zf = archive ?: return null
-        val href = coverHref ?: manifest.values.firstOrNull {
-            it.mediaType.startsWith("image/") && it.href.contains("cover", ignoreCase = true)
-        }?.href ?: return null
-        return zf.readEntryBytesByName(resolvePath(opfDir, href), 16L * 1024L * 1024L)
+        val declaredHref = coverHref
+        if (!declaredHref.isNullOrBlank()) {
+            val resolved = resolvePath(opfDir, declaredHref)
+            readImageEntryWithFallback(zf, resolved)?.let { return it }
+        }
+        // Fallback: manifest image item mentioning "cover" in href or id
+        for (item in manifest.values) {
+            if (!(item.mediaType.startsWith("image/") || isImagePath(item.href))) continue
+            if (item.href.contains("cover", ignoreCase = true) || item.id.contains("cover", ignoreCase = true)) {
+                val resolved = resolvePath(opfDir, item.href)
+                readImageEntryWithFallback(zf, resolved)?.let { return it }
+            }
+        }
+        // Last-resort fallback: any image entry in the archive whose filename contains "cover"
+        var fallbackEntry: ZipArchive.ArchiveEntry? = null
+        for (e in zf.listEntries()) {
+            if (e.isDirectory || !isImagePath(e.name)) continue
+            val baseName = e.name.replace('\\', '/').substringAfterLast('/')
+            if (baseName.contains("cover", ignoreCase = true)) {
+                if (fallbackEntry == null || e.name.length < fallbackEntry.name.length) {
+                    fallbackEntry = e
+                }
+            }
+        }
+        return fallbackEntry?.let { zf.readEntryBytes(it, MAX_DIRECT_READ_BYTES) }
+    }
+
+    private fun readImageEntryWithFallback(zf: ZipArchive, resolvedPath: String): ByteArray? {
+        zf.readEntryBytesByName(resolvedPath, MAX_DIRECT_READ_BYTES)?.let { return it }
+        // Tolerate wrong case or mismatched file extension (e.g. OPF says images/cover.jpg,
+        // while archive actually contains images/cover.png with JPEG magic bytes).
+        val targetNorm = normalizeKey(resolvedPath)
+        val targetStem = targetNorm.substringBeforeLast('.', targetNorm)
+        var stemMatch: ZipArchive.ArchiveEntry? = null
+        for (e in zf.listEntries()) {
+            if (e.isDirectory) continue
+            val entryNorm = normalizeKey(e.name)
+            if (entryNorm == targetNorm) {
+                return zf.readEntryBytes(e, MAX_DIRECT_READ_BYTES)
+            }
+            if (stemMatch == null && isImagePath(e.name) && entryNorm.substringBeforeLast('.', entryNorm) == targetStem) {
+                stemMatch = e
+            }
+        }
+        return stemMatch?.let { zf.readEntryBytes(it, MAX_DIRECT_READ_BYTES) }
     }
 
     override fun readChapter(index: Int): ChapterData {

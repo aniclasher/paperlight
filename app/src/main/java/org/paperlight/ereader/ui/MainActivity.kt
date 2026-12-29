@@ -1248,6 +1248,11 @@ class MainActivity : Activity() {
                                 iv.setImageBitmap(bmp)
                             }
                         }
+                    } else if (book.format == BookFormat.EPUB &&
+                        !File(coverPath).exists() &&
+                        metadataRepairAttempted.add(book.id)
+                    ) {
+                        scheduleEpubMetadataRepair(book)
                     }
                 }
             }

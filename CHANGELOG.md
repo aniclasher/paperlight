@@ -6,6 +6,19 @@ For earlier `v1.0.0` – `v1.3.5` builds (under the former `org.paperlight.reade
 
 ---
 
+## [v2.3.1] — 2026-12-29
+
+### Fixed
+- **WebView single-tap word selection:** Cancelled Chromium's pending long-press timer with `ACTION_CANCEL` when consuming short-tap `ACTION_UP` events in `WebViewReaderHost`, stopping phantom word selection ~500 ms after normal taps (especially on Android 16 / WebView 159+). Also treated `ACTION_POINTER_DOWN` as a non-tap gesture.
+- **Native drag long-press cancellation:** Cancelled `GestureDetector`'s pending long-press timer in `ReaderEngineView` when starting page drags, edge brightness drags, or drags over an existing selection.
+- **EPUB cover extraction fallbacks:** `EpubParser.readCoverBytes()` now falls back to case-insensitive paths, mismatched image extensions with the same stem (e.g., OPF declaring `images/cover.jpg` when the archive contains `images/cover.png`), manifest items mentioning `"cover"`, and archive image entries containing `"cover"`.
+- **Stale cover auto-repair:** `MainActivity` now also triggers background EPUB metadata/cover repair when a stored `coverPath` points to a deleted or missing file.
+
+### Verified
+- Confirmed **Modern Rich** (`EngineMode.RICH`, ordinal `0`) remains the default rendering engine across fresh installs, missing preferences, and invalid ordinal values.
+
+---
+
 ## [v2.3.0] — 2026-12-28
 
 ### Added

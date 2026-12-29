@@ -1,15 +1,14 @@
 # Paperlight eReader
 
-> **v2.3.0** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
+> **v2.3.1** — Ultra-lightweight, zero-dependency, open-source Android ebook reader (MIT License).
 
 Paperlight eReader (installed on device as **Paperlight**, package `org.paperlight.ereader`) is an offline-first ebook reader built for **instant loading**, **smooth page turns**, **low memory usage**, and **clean typography** — with no ads, no analytics, no accounts, and no `INTERNET` permission.
 
-## What's New in v2.3.0
+## What's New in v2.3.1
 
-- **Text selection, copying & highlights:** Long-press to select text in **Modern Rich** or **Browser WebView (Fallback)** with a theme-matched floating action bar (**Copy**, **Define**, **Find**, and 5 highlight colors: Yellow, Green, Blue, Pink, Orange). Tap any highlight to recolor, add a note, copy, define, or delete.
-- **Tabbed Contents / Highlights / Bookmarks:** Jump directly to saved highlights and bookmarks across chapters from inside the Contents dialog.
-- **Offline-first dictionary lookup:** Look up selected words via installed system dictionaries (`ACTION_DEFINE`, ColorDict, `ACTION_PROCESS_TEXT`), **Find in Book**, **Copy**, or explicit user-tapped **Wiktionary** / **Web Search** — still with **zero `INTERNET` permission**.
-- **Backup v2 & safe optimizations:** Highlights are included in local JSON backups (backward-compatible with v1), alongside reduced-allocation parser/search loops, `RGB_565` cover JPEG decoding, and explicit R8 `@JavascriptInterface` keep rules.
+- **Fixed phantom word selection on tap:** Properly cancels Chromium's pending long-press timer on short taps in **Browser WebView (Fallback)** mode and cancels `GestureDetector` long-presses during drags/swipes in **Modern Rich** (default engine).
+- **Fixed missing EPUB covers:** Added case-insensitive, stem/extension-mismatch (e.g., `.jpg` declared in OPF vs `.png` in archive), manifest `"cover"`, and archive `"cover"` image fallbacks, plus auto-repair for stale cover paths.
+- **Confirmed default engine:** **Modern Rich** (native Canvas + `StaticLayout`) remains the default mode.
 
 See [CHANGELOG.md](CHANGELOG.md) for `v2.0.0+` changes, and [CHANGELOG_v1.md](CHANGELOG_v1.md) for archived `v1.0.0` – `v1.3.5` release notes.
 
